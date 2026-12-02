@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/banner.png" alt="LexiGlow 词萤" width="100%" />
+</p>
+
 # 词萤 · LexiGlow
 
 > **让单词一点一点亮起来**——专为中国英语学习者打造的 HarmonyOS 原生背词应用，无需登录、零广告、纯离线间隔重复调度。
