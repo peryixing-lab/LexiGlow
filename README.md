@@ -2,7 +2,30 @@
   <img src="./docs/banner.png" alt="LexiGlow 词萤" width="100%" />
 </p>
 
-# 词萤 · LexiGlow
+<h1 align="center">词萤 · LexiGlow</h1>
+
+<p align="center">
+  <strong>HarmonyOS 原生离线英语单词记忆应用 · 严格间隔重复 · 26,071 词条词库与桌面卡片</strong>
+</p>
+
+<p align="center">
+  <a href="https://appgallery.huawei.com/app/detail?id=com.lovexjy.lexiglow&channelId=SHARE&source=appshare"><img src="https://img.shields.io/badge/AppGallery-%E5%8D%8E%E4%B8%BA%E5%BA%94%E7%94%A8%E5%B8%82%E5%9C%BA-CF0A2C?style=flat-square" alt="华为应用市场" /></a>
+  <a href="https://github.com/peryixing-lab/LexiGlow/releases/latest"><img src="https://img.shields.io/github/v/release/peryixing-lab/LexiGlow?style=flat-square&label=Release&color=D97706" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/HarmonyOS-API%2026%20%C2%B7%20Zero%20Network-111111?style=flat-square" alt="HarmonyOS API 26 Zero Network" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg?style=flat-square" alt="GPL-3.0 License" /></a>
+</p>
+
+<p align="center">
+  <a href="https://appgallery.huawei.com/app/detail?id=com.lovexjy.lexiglow&channelId=SHARE&source=appshare"><strong>华为应用市场下载</strong></a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#这个应用能帮你搞定什么">核心功能</a> ·
+  <a href="#安装与使用">安装与使用</a> ·
+  <a href="#从源码构建测试与开发路线">源码构建</a> ·
+  <a href="#项目结构与隐私边界">项目结构</a> ·
+  <a href="#开源协议词库版权与联系">开源协议</a>
+</p>
+
+---
 
 > **让单词一点一点亮起来**——专为中国英语学习者打造的 HarmonyOS 原生背词应用，无需登录、零广告、纯离线间隔重复调度。
 
@@ -77,7 +100,15 @@
 
 ---
 
-## 技术架构与隐私边界
+## 安装与使用
+
+- **华为应用市场（推荐）**：直接前往 [华为应用市场 · 词萤 LexiGlow](https://appgallery.huawei.com/app/detail?id=com.lovexjy.lexiglow&channelId=SHARE&source=appshare) 获取官方签名正式版。
+- **GitHub Releases**：也可前往 [Releases](https://github.com/peryixing-lab/LexiGlow/releases/latest) 查看版本发布记录与归档。
+- **离线语音提示**：英语发音使用系统离线音色，如设备尚未预置可在「我的 → 学习偏好 → 单词朗读」按需下载后离线使用。
+
+---
+
+## 项目结构与隐私边界
 
 ### 本地存储与视觉体验
 
@@ -129,7 +160,7 @@
 
 ---
 
-## 构建、测试与开发路线
+## 从源码构建、测试与开发路线
 
 - **环境要求**：**DevEco Studio**（含 HarmonyOS API 26 Release SDK `26.0.0.105`）、**Node.js**（回归脚本）、**Python 3**（词库构建与校验）。
 - **当前版本**：工程版本 **`v1.3.0`**（`versionCode: 200613000`，Bundle ID：`com.lovexjy.lexiglow`）；本地构建与应用市场发布分别验收（精确真题频次与完整 FSRS 属于后续规划工作）。
