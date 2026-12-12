@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <strong>简体中文</strong> · <a href="./README.en.md">English</a>
+</p>
+
+<p align="center">
   <a href="https://appgallery.huawei.com/app/detail?id=com.lovexjy.lexiglow&channelId=SHARE&source=appshare"><img src="https://img.shields.io/badge/AppGallery-%E5%8D%8E%E4%B8%BA%E5%BA%94%E7%94%A8%E5%B8%82%E5%9C%BA-CF0A2C?style=flat-square" alt="华为应用市场" /></a>
   <a href="https://github.com/peryixing-lab/LexiGlow/releases/latest"><img src="https://img.shields.io/github/v/release/peryixing-lab/LexiGlow?style=flat-square&label=Release&color=D97706" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/HarmonyOS-API%2026%20%C2%B7%20Zero%20Network-111111?style=flat-square" alt="HarmonyOS API 26 Zero Network" />
