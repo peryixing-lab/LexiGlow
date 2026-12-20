@@ -16,7 +16,7 @@
   <a href="https://appgallery.huawei.com/app/detail?id=com.lovexjy.lexiglow&channelId=SHARE&source=appshare"><img src="https://img.shields.io/badge/AppGallery-Huawei%20AppGallery-CF0A2C?style=flat-square" alt="Huawei AppGallery" /></a>
   <a href="https://github.com/peryixing-lab/LexiGlow/releases/latest"><img src="https://img.shields.io/github/v/release/peryixing-lab/LexiGlow?style=flat-square&label=Release&color=D97706" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/HarmonyOS-API%2026%20%C2%B7%20Zero%20Network-111111?style=flat-square" alt="HarmonyOS API 26 Zero Network" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg?style=flat-square" alt="GPL-3.0 License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-blue.svg?style=flat-square" alt="MITNC-1.0" /></a>
 </p>
 
 <p align="center">
@@ -212,7 +212,8 @@ hdc shell aa test -b com.lovexjy.lexiglow -m entry_test \
 
 ## License, Lexicon Copyright, and Contact
 
-- **Application License**: GNU GPL v3.0 — see [LexiGlow-GPL-3.0.txt](entry/src/main/resources/rawfile/licenses/LexiGlow-GPL-3.0.txt).
+- **Application and original examples** are licensed under [MITNC-1.0](LICENSE). See the bundled [LexiGlow-MITNC-1.0.txt](entry/src/main/resources/rawfile/licenses/LexiGlow-MITNC-1.0.txt).
+- The license excludes Anthropic and the other parties defined in Section 2. Redistributors must retain the copyright and permission notices and Section 2.
 - **Built-In Wordbooks & Lookup Dictionary Copyright**: Data derived from [skywind3000/ECDICT](https://github.com/skywind3000/ECDICT) (pinned commit `bc015ed`, 2025-03-28), licensed under the [MIT License (ECDICT)](entry/src/main/resources/rawfile/licenses/ECDICT-MIT.txt).
 - **Original Graphics & Voice Notice**: The app icon `ciying_icon.svg` (warm cream background + dark gray folded word card + luminous dot) is an original vector artwork; English speech synthesis is provided and managed by on-device Huawei system speech services without bundling TTS models or inference engines inside the app.
 - **Feedback & Suggestions**: Feel free to reach out at [peryixing@Gmail.com](mailto:peryixing@Gmail.com).

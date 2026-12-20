@@ -98,7 +98,7 @@ check('original pack covers at least 1,000 real distinct dictionary headwords wi
     .filter(row => row && !row.startsWith('#')).map(row => row.split('\t'));
   const authored = new Set(source.map(([example, translation]) => JSON.stringify([example, translation])));
   assert.equal(pack.sentenceCount, source.length);
-  assert.equal(pack.license, 'GPL-3.0-only'); assert.ok(pack.provenance.includes('no third-party'));
+  assert.equal(pack.license, 'LicenseRef-MITNC-1.0'); assert.ok(pack.provenance.includes('no third-party'));
   assert.equal(fs.readFileSync(path.join(root, 'entry/src/main/resources/rawfile', pack.licenseFile), 'utf8'),
     fs.readFileSync(path.join(root, 'LICENSE'), 'utf8'));
   for (const example of pack.examples) {

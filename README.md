@@ -16,7 +16,7 @@
   <a href="https://appgallery.huawei.com/app/detail?id=com.lovexjy.lexiglow&channelId=SHARE&source=appshare"><img src="https://img.shields.io/badge/AppGallery-%E5%8D%8E%E4%B8%BA%E5%BA%94%E7%94%A8%E5%B8%82%E5%9C%BA-CF0A2C?style=flat-square" alt="华为应用市场" /></a>
   <a href="https://github.com/peryixing-lab/LexiGlow/releases/latest"><img src="https://img.shields.io/github/v/release/peryixing-lab/LexiGlow?style=flat-square&label=Release&color=D97706" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/HarmonyOS-API%2026%20%C2%B7%20Zero%20Network-111111?style=flat-square" alt="HarmonyOS API 26 Zero Network" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg?style=flat-square" alt="GPL-3.0 License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-blue.svg?style=flat-square" alt="MITNC-1.0" /></a>
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
   <a href="#安装与使用">安装与使用</a> ·
   <a href="#从源码构建测试与开发路线">源码构建</a> ·
   <a href="#项目结构与隐私边界">项目结构</a> ·
-  <a href="#开源协议词库版权与联系">开源协议</a>
+  <a href="#许可协议词库版权与联系">许可协议</a>
 </p>
 
 ---
@@ -209,9 +209,10 @@ hdc shell aa test -b com.lovexjy.lexiglow -m entry_test \
 
 ---
 
-## 开源协议、词库版权与联系
+## 许可协议、词库版权与联系
 
-- **应用开源协议**：GNU GPL v3.0，详情见 [LexiGlow-GPL-3.0.txt](entry/src/main/resources/rawfile/licenses/LexiGlow-GPL-3.0.txt)。
+- **应用与原创例句**采用 [MITNC-1.0](LICENSE)，随包许可见 [LexiGlow-MITNC-1.0.txt](entry/src/main/resources/rawfile/licenses/LexiGlow-MITNC-1.0.txt)。
+- 该许可不向 Anthropic 及第 2 条列明的其他主体授予权利。再分发时须保留版权声明、许可声明和第 2 条。
 - **内置词书与查询词典版权**：数据来自 [skywind3000/ECDICT](https://github.com/skywind3000/ECDICT)（固定提交 `bc015ed`，2025-03-28），遵循 [MIT License（ECDICT）](entry/src/main/resources/rawfile/licenses/ECDICT-MIT.txt)。
 - **原创图形与语音声明**：应用图标 `ciying_icon.svg`（暖黄背景 + 深灰折叠词卡 + 萤光点）为原创矢量图形；英语语音由设备端华为系统语音服务提供与管理，不随应用打包分发模型或推理引擎。
 - **问题与建议**：欢迎发送邮件至 [peryixing@Gmail.com](mailto:peryixing@Gmail.com)。

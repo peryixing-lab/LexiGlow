@@ -40,8 +40,8 @@ def main() -> None:
         raise ValueError(f'Only {len(examples)} dictionary headwords covered; 1,000 required')
     pack = {
         'version': 1,
-        'license': 'GPL-3.0-only',
-        'licenseFile': 'licenses/LexiGlow-GPL-3.0.txt',
+        'license': 'LicenseRef-MITNC-1.0',
+        'licenseFile': 'licenses/LexiGlow-MITNC-1.0.txt',
         'provenance': 'Original learning material authored for LexiGlow; no third-party sentence corpus used.',
         'source': 'tools/data/original_examples.tsv',
         'sentenceCount': sentence_count,
