@@ -279,7 +279,8 @@ export struct ArticlePage {
         await LexiNoteBridgeService.shareMarkdownToLexiNote(ctx, this.selectedWord.word, md);
       }
     } catch {
-      this.getUIContext().getPromptAction().showToast({ message: '暂时无法打开系统分享面板' });
+      try { this.getUIContext().getPromptAction().showToast({ message: '暂时无法打开系统分享面板' }); }
+      catch (_) { console.warn('词萤提示未显示，当前窗口可能已关闭'); }
     }
   }
 

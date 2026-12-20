@@ -163,13 +163,22 @@ export class ReminderService {
     }
   }
 
+  private static async openStore(context: common.UIAbilityContext): Promise<preferences.Preferences> {
+    try { return await preferences.getPreferences(context, { name: 'lexiglow_reminders' }); }
+    catch (error) { throw new ReminderError('无法打开提醒配置', error as BusinessError); }
+  }
+
   private static async readId(store: preferences.Preferences, key: string): Promise<number> {
-    return await store.get(key, -1) as number;
+    try {
+      return await store.get(key, -1) as number;
+    } catch (error) { throw new ReminderError('无法读取提醒编号', error as BusinessError); }
   }
 
   private static async saveId(store: preferences.Preferences, key: string, reminderId: number): Promise<void> {
-    await store.put(key, reminderId);
-    await store.flush();
+    try {
+      await store.put(key, reminderId);
+      await store.flush();
+    } catch (error) { throw new ReminderError('无法保存提醒编号', error as BusinessError); }
   }
 
   private static isDaily(info: reminderAgentManager.ReminderInfo): boolean {
@@ -356,7 +365,7 @@ export class ReminderService {
         }
       }
     }
-    const store = await preferences.getPreferences(context, { name: 'lexiglow_reminders' });
+    const store = await ReminderService.openStore(context);
     const previous = await ReminderService.snapshotDaily(store);
     if (!enabled) {
       try {
@@ -490,7 +499,7 @@ export class ReminderService {
         }
       }
     }
-    const store = await preferences.getPreferences(context, { name: 'lexiglow_reminders' });
+    const store = await ReminderService.openStore(context);
     await ReminderService.saveId(store, 'testReminderId', -1);
     hilog.info(ReminderService.DOMAIN, 'LexiGlowReminder', 'legacy test cleanup completed');
   }
@@ -501,7 +510,7 @@ export class ReminderService {
   }
 
   private static async statusInternal(context: common.UIAbilityContext): Promise<ReminderStatus> {
-    const store = await preferences.getPreferences(context, { name: 'lexiglow_reminders' });
+    const store = await ReminderService.openStore(context);
     const dailyId = await ReminderService.readId(store, 'reminderId');
     const valid = await ReminderService.validReminders();
     const status = new ReminderStatus();

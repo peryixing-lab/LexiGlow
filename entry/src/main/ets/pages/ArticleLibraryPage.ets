@@ -10,6 +10,7 @@ import { READING_LEVELS, READING_TOPICS, filterReadingRecommendations, readingRe
 
 @ComponentV2
 export struct ArticleLibraryPage {
+  @Param visible: boolean = true;
   @Param topInset: number = 0;
   @Event onOpenArticle: (id: number) => void = () => {};
   @Local windowState: AdaptiveWindowState = adaptiveWindowState();
@@ -26,8 +27,14 @@ export struct ArticleLibraryPage {
   @Local error: string = '';
   private requestVersion: number = 0;
 
-  aboutToAppear(): void { this.load(); this.loadRecommendations(); }
+  aboutToAppear(): void { if (this.visible) { this.load(); this.loadRecommendations(); } }
   aboutToDisappear(): void { this.requestVersion++; this.busy = false; }
+
+  @Monitor('visible')
+  onVisibleChange(): void {
+    if (this.visible) { this.load(); this.loadRecommendations(); }
+    else { this.requestVersion++; this.busy = false; }
+  }
 
   private async load(): Promise<void> {
     const version = ++this.requestVersion;

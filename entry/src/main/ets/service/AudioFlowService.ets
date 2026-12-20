@@ -1,6 +1,6 @@
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
-import { audio } from '@kit.AudioKit';
+import type { audio } from '@kit.AudioKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Word } from '../model/AppModels';
@@ -29,7 +29,8 @@ export class AudioFlowService {
   private launchAgent?: WantAgent;
   private audioSession?: audio.AudioSessionManager;
   private backgroundRunning: boolean = false;
-  private callbacksRegistered: boolean = false;
+  private speechPaused: boolean = false;
+  private readonly unregister: Array<() => void> = [];
   private generation: number = 0;
   private lifecycle: Promise<void> = Promise.resolve();
   private recallTimer: number = -1;
@@ -37,25 +38,7 @@ export class AudioFlowService {
   private recallStarted: number = 0;
   private resolveRecall?: () => void;
   private readonly speech: AudioService = AudioService.getInstance();
-  private readonly onFocusLost = (_event: audio.AudioSessionDeactivatedEvent): void => {
-    if (this.state.status === 'playing' || this.state.status === 'preparing') {
-      this.pauseWithMessage('收听被其他音频打断，点击继续后从当前片段重播。');
-    }
-  };
-  private readonly onFocusChanged = (event: audio.AudioSessionStateChangedEvent): void => {
-    const hint = event.stateChangeHint;
-    if (hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_PAUSE ||
-      hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_STOP ||
-      hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_TIME_OUT_STOP) {
-      this.onFocusLost({ reason: audio.AudioSessionDeactivatedReason.DEACTIVATED_LOWER_PRIORITY });
-    }
-    // Resume requires an explicit user action, so a phone call cannot restart unexpected speech.
-  };
-  private readonly onOutputChanged = (event: audio.CurrentOutputDeviceChangedEvent): void => {
-    if (event.recommendedAction === audio.OutputDeviceChangeRecommendedAction.DEVICE_CHANGE_RECOMMEND_TO_STOP) {
-      this.pauseWithMessage('音频输出设备已断开，点击继续收听。');
-    }
-  };
+  private focusStrategy?: audio.AudioSessionStrategy;
   private readonly onBackgroundCancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
     if (this.backgroundRunning) {
       this.backgroundRunning = false;
@@ -141,13 +124,17 @@ export class AudioFlowService {
 
   private pauseWithMessage(message: string): void {
     if (this.state.status !== 'playing' && this.state.status !== 'preparing') { return; }
-    this.cancelPlayback();
+    if (this.state.status === 'playing' && this.state.stage !== 'recall' && this.speech.pause()) {
+      this.speechPaused = true;
+    } else {
+      this.cancelPlayback();
+    }
     this.state.status = 'paused';
     this.state.error = message;
     this.notify();
     this.mutate(async () => {
-      await this.setPlaybackState(avSession.PlaybackState.PLAYBACK_STATE_PAUSE);
-      await this.endBackground();
+      try { await this.setPlaybackState(avSession.PlaybackState.PLAYBACK_STATE_PAUSE); }
+      finally { await this.endBackground(); }
     }).catch((_error: Error) => {});
   }
 
@@ -158,6 +145,39 @@ export class AudioFlowService {
     if (this.state.status === 'completed' || this.state.status === 'idle') {
       await this.start(this.words, this.context);
       return;
+    }
+    if (this.speechPaused && this.speech.isPaused()) {
+      const version = this.generation;
+      this.state.status = 'preparing';
+      this.state.error = '';
+      this.notify();
+      try {
+        await this.mutate(async () => {
+          if (version !== this.generation || !this.context) { return; }
+          if (!this.session) { await this.prepareNative(this.context); }
+          if (version !== this.generation) { return; }
+          await this.activateFocus();
+        });
+        if (version !== this.generation) { return; }
+        if (this.speechPaused && this.speech.resume()) {
+          this.speechPaused = false;
+          this.speech.setForegroundInterruption(() => { this.pause(); });
+          this.state.status = 'playing';
+          this.notify();
+          this.onSpeechStarted(version);
+          await this.mutate(async () => {
+            if (version === this.generation && this.state.status === 'playing') {
+              await this.setPlaybackState(avSession.PlaybackState.PLAYBACK_STATE_PLAY);
+            }
+          });
+          return;
+        }
+      } catch (error) {
+        if (version === this.generation) { await this.fail(error as Error); }
+        return;
+      }
+      this.speechPaused = false;
+      this.cancelPlayback();
     }
     const version = ++this.generation;
     this.state.status = 'preparing';
@@ -228,6 +248,7 @@ export class AudioFlowService {
   }
 
   private cancelPlayback(): void {
+    this.speechPaused = false;
     this.generation++;
     if (this.recallTimer !== -1) {
       this.recallRemaining = Math.max(0, this.recallRemaining - (Date.now() - this.recallStarted));
@@ -263,27 +284,27 @@ export class AudioFlowService {
           await this.setMetadata();
           if (version !== this.generation) { return; }
           await this.speech.speak(word.word, 'en-US', true, () => { this.onSpeechStarted(version); });
-          if (version !== this.generation) { return; }
+          if (version !== this.generation || this.state.status !== 'playing') { return; }
           this.state.stage = 'recall';
           this.recallRemaining = 2000;
           this.notify();
         }
         if (this.state.stage === 'recall') {
           await this.waitForRecall();
-          if (version !== this.generation) { return; }
+          if (version !== this.generation || this.state.status !== 'playing') { return; }
           this.state.stage = 'meaning';
           this.notify();
         }
         if (this.state.stage === 'meaning') {
           await this.speech.speak(audioCoreMeaning(word.meaning), 'zh-CN', true, () => { this.onSpeechStarted(version); });
-          if (version !== this.generation) { return; }
+          if (version !== this.generation || this.state.status !== 'playing') { return; }
           this.state.stage = 'example';
           this.notify();
         }
         if (this.state.stage === 'example') {
           const example = audioEnglishExample(word.example);
           if (example) { await this.speech.speak(example, 'en-US', true, () => { this.onSpeechStarted(version); }); }
-          if (version !== this.generation) { return; }
+          if (version !== this.generation || this.state.status !== 'playing') { return; }
           if (this.state.index + 1 >= this.words.length) { await this.complete(); return; }
           this.state.index++;
           this.state.word = copyAudioWord(this.words[this.state.index]);
@@ -321,30 +342,72 @@ export class AudioFlowService {
       actionType: wantAgent.OperationType.START_ABILITY, requestCode: 6201,
       actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
     };
-    this.launchAgent = await wantAgent.getWantAgent(info);
-    this.session = await avSession.createAVSession(context, '词萤听词', 'audio');
-    const session = this.session;
-    session.on('play', () => { this.resume().catch((error: Error) => { this.fail(error); }); });
-    session.on('pause', () => { this.pause(); });
-    session.on('stop', () => { this.stop().catch((error: Error) => { this.fail(error); }); });
-    session.on('playNext', () => { this.next().catch((error: Error) => { this.fail(error); }); });
-    session.on('playPrevious', () => { this.previous().catch((error: Error) => { this.fail(error); }); });
-    await session.setLaunchAbility(this.launchAgent);
-    await this.setMetadata();
-    await this.setPlaybackState(avSession.PlaybackState.PLAYBACK_STATE_PAUSE);
-    await session.activate();
-    this.audioSession = audio.getAudioManager().getSessionManager();
-    this.audioSession.setAudioSessionScene(audio.AudioSessionScene.AUDIO_SESSION_SCENE_MEDIA);
-    this.audioSession.on('audioSessionDeactivated', this.onFocusLost);
-    this.audioSession.on('audioSessionStateChanged', this.onFocusChanged);
-    this.audioSession.on('currentOutputDeviceChanged', this.onOutputChanged);
-    backgroundTaskManager.on('continuousTaskCancel', this.onBackgroundCancelled);
-    this.callbacksRegistered = true;
+    if (!canIUse('SystemCapability.Multimedia.Audio.Core')) {
+      throw new Error('当前设备不支持后台听词');
+    }
+    try {
+      this.launchAgent = await wantAgent.getWantAgent(info);
+      this.session = await avSession.createAVSession(context, '词萤听词', 'audio');
+      const session = this.session;
+      session.on('play', () => { this.resume().catch((error: Error) => { this.fail(error); }); });
+      session.on('pause', () => { this.pause(); });
+      session.on('stop', () => { this.stop().catch((error: Error) => { this.fail(error); }); });
+      session.on('playNext', () => { this.next().catch((error: Error) => { this.fail(error); }); });
+      session.on('playPrevious', () => { this.previous().catch((error: Error) => { this.fail(error); }); });
+      await session.setLaunchAbility(this.launchAgent);
+      await this.setMetadata();
+      await this.setPlaybackState(avSession.PlaybackState.PLAYBACK_STATE_PAUSE);
+      await session.activate();
+      await this.attachAudioSession();
+      backgroundTaskManager.on('continuousTaskCancel', this.onBackgroundCancelled);
+      this.unregister.push(() => { backgroundTaskManager.off('continuousTaskCancel', this.onBackgroundCancelled); });
+    } catch (error) {
+      // Roll back here even if a newer request has already invalidated this generation.
+      await this.disposeNative();
+      throw error as Error;
+    }
+  }
+
+  /** Load the optional device API only after the capability check in prepareNative.
+   * @throws { BusinessError } prepareNative unwinds registrations in reverse order.
+   */
+  private async attachAudioSession(): Promise<void> {
+    const kit = await import('@ohos.multimedia.audio');
+    const manager = kit.default.getAudioManager().getSessionManager();
+    this.audioSession = manager;
+    this.focusStrategy = { concurrencyMode: kit.default.AudioConcurrencyMode.CONCURRENCY_DEFAULT };
+    manager.setAudioSessionScene(kit.default.AudioSessionScene.AUDIO_SESSION_SCENE_MEDIA);
+    const pauseOnInterruption = (): void => {
+      if (this.state.status === 'playing' || this.state.status === 'preparing') {
+        this.pauseWithMessage('收听被其他音频打断，点击继续后从当前片段重播。');
+      }
+    };
+    const onFocusChanged = (event: audio.AudioSessionStateChangedEvent): void => {
+      const hint = event.stateChangeHint;
+      if (hint === kit.default.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_PAUSE ||
+        hint === kit.default.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_STOP ||
+        hint === kit.default.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_TIME_OUT_STOP) {
+        pauseOnInterruption();
+      }
+    };
+    const onOutputChanged = (event: audio.CurrentOutputDeviceChangedEvent): void => {
+      if (event.recommendedAction === kit.default.OutputDeviceChangeRecommendedAction.DEVICE_CHANGE_RECOMMEND_TO_STOP) {
+        this.pauseWithMessage('音频输出设备已断开，点击继续收听。');
+      }
+    };
+    manager.on('audioSessionDeactivated', pauseOnInterruption);
+    this.unregister.push(() => { manager.off('audioSessionDeactivated', pauseOnInterruption); });
+    manager.on('audioSessionStateChanged', onFocusChanged);
+    this.unregister.push(() => { manager.off('audioSessionStateChanged', onFocusChanged); });
+    manager.on('currentOutputDeviceChanged', onOutputChanged);
+    this.unregister.push(() => { manager.off('currentOutputDeviceChanged', onOutputChanged); });
   }
 
   private async activateFocus(): Promise<void> {
-    if (!this.audioSession) { throw new Error('音频会话尚未准备好'); }
-    await this.audioSession.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_DEFAULT });
+    if (!this.audioSession || !this.focusStrategy) { throw new Error('音频会话尚未准备好'); }
+    try {
+      await this.audioSession.activateAudioSession(this.focusStrategy);
+    } catch (error) { throw new Error('无法获取音频焦点，请稍后重试'); }
   }
 
   private onSpeechStarted(version: number): void {
@@ -378,11 +441,14 @@ export class AudioFlowService {
         hilog.warn(0x0000, 'CiyingAudioFlow', 'Stop background failed: %{public}s', (error as Error).message);
       }
     }
-    if (this.audioSession?.isAudioSessionActivated()) {
-      try { await this.audioSession.deactivateAudioSession(); } catch (_error) {}
+    try {
+      if (this.audioSession?.isAudioSessionActivated()) { await this.audioSession.deactivateAudioSession(); }
+    } catch (error) {
+      hilog.warn(0x0000, 'CiyingAudioFlow', 'Could not release audio focus');
     }
   }
 
+  /** @throws { BusinessError } Propagated to the serialized playback operation for cleanup. */
   private async setMetadata(): Promise<void> {
     if (!this.session) { return; }
     const index = this.state.index;
@@ -398,6 +464,7 @@ export class AudioFlowService {
     await this.session.setAVMetadata(metadata);
   }
 
+  /** @throws { BusinessError } Propagated to the serialized playback operation for cleanup. */
   private async setPlaybackState(state: avSession.PlaybackState): Promise<void> {
     if (!this.session) { return; }
     // TTS has no reliable duration/seek position; publish real state and active item only.
@@ -406,16 +473,15 @@ export class AudioFlowService {
 
   private async disposeNative(): Promise<void> {
     await this.endBackground();
-    if (this.callbacksRegistered) {
-      try { this.audioSession?.off('audioSessionDeactivated', this.onFocusLost); } catch (_error) {}
-      try { this.audioSession?.off('audioSessionStateChanged', this.onFocusChanged); } catch (_error) {}
-      try { this.audioSession?.off('currentOutputDeviceChanged', this.onOutputChanged); } catch (_error) {}
-      try { backgroundTaskManager.off('continuousTaskCancel', this.onBackgroundCancelled); } catch (_error) {}
-      this.callbacksRegistered = false;
+    while (this.unregister.length > 0) {
+      const remove = this.unregister.pop();
+      try { if (remove) { remove(); } }
+      catch (error) { hilog.warn(0x0000, 'CiyingAudioFlow', 'Could not unregister audio callback'); }
     }
     const session = this.session;
     this.session = undefined;
     this.audioSession = undefined;
+    this.focusStrategy = undefined;
     this.launchAgent = undefined;
     if (session) {
       try { await session.deactivate(); } catch (_error) {}

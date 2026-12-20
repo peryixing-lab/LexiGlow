@@ -14,6 +14,8 @@
 /.idea
 **/build
 /.hvigor
+/.sign/
+/.cache/
 .cxx
 /.clangd
 /.clang-format

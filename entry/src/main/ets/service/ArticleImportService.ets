@@ -6,7 +6,9 @@ import { normalizeArticleBody } from '../utils/ArticleTokenizer';
 import { DocxReader } from './DocxReader';
 
 export class ArticleImportService {
-  /** Picker cancellation returns no draft and never writes article data. */
+  /** Picker cancellation returns no draft and never writes article data.
+   * @throws { BusinessError } A failed picker or file read leaves the draft untouched.
+   */
   static async importFile(context: common.UIAbilityContext): Promise<ArticleImport | undefined> {
     const options = new picker.DocumentSelectOptions();
     options.maxSelectNumber = 1;

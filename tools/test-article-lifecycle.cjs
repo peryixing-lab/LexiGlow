@@ -29,7 +29,7 @@ const loadComponent = (name, stubs) => {
   if (name === 'ArticlePage') {
     logic = source.slice(source.indexOf('class ArticleParagraphSource'), source.indexOf('@ComponentV2\nstruct ArticleParagraphView')) + logic;
   }
-  logic = logic.replace(/@ComponentV2\s*/g, '').replace(/@(Local|Param|Event)\s+/g, '')
+  logic = logic.replace(/@(ComponentV2|Monitor)(?:\([^\n]*\))?\s*/g, '').replace(/@(Local|Param|Event)\s+/g, '')
     .replace(/export struct /g, 'export class ');
   const output = ts.transpileModule(logic, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021
@@ -129,6 +129,19 @@ const check = async (label, action) => { await action(); checks++; console.log(`
     page.positionRestored = false; page.restorePosition();
     const stale = timers.get(page.restoreTimer); page.aboutToDisappear(); stale();
     assert.equal(jumps.length, 1); assert.equal(timers.size, 0);
+  });
+  await check('Preloaded hidden ArticleLibraryPage defers DB reads until visible', async () => {
+    let listCalls = 0, recCalls = 0;
+    const page = loadComponent('ArticleLibraryPage', {
+      ArticleService: { getInstance: () => ({
+        async list() { listCalls++; return []; },
+        async recommendations() { recCalls++; return []; }
+      }) }
+    });
+    page.visible = false; page.aboutToAppear(); await Promise.resolve();
+    assert.equal(listCalls, 0); assert.equal(recCalls, 0);
+    page.visible = true; page.onVisibleChange(); await Promise.resolve();
+    assert.equal(listCalls, 1); assert.equal(recCalls, 1);
   });
   console.log(`Verified ${checks} article lifecycle checks.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

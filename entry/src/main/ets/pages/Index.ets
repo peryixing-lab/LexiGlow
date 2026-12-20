@@ -1,3 +1,4 @@
+import { WorkspaceHome } from './WorkspaceHome';
 import { ExperienceService } from '../service/ExperienceService';
 import { PracticeRecommendation, SentenceMemory } from '../model/ExperienceModels';
 import { ReadingRecommendation } from '../model/ArticleModels';
@@ -11,7 +12,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { KeyCode } from '@kit.InputKit';
-import { CommonModifier, LengthMetrics, curves, uiMaterial } from '@kit.ArkUI';
+import { LengthMetrics, UIUtils, uiMaterial } from '@kit.ArkUI';
 import { AppSnapshot, Word, WordProgress, WordBook, ReviewRecord, ReviewResult, StudySession, StudyItem, UserSettings, DaySummary, WordEnrichment, DataExport, DictionaryBook } from '../model/AppModels';
 import { LearningService } from '../service/LearningService';
 import { AudioService } from '../service/AudioService';
@@ -37,24 +38,23 @@ import { ArticleLibraryPage } from './ArticleLibraryPage';
 import { ArticlePage } from './ArticlePage';
 import { ClozeChallengePage } from './ClozeChallengePage';
 import { ReadAlongPanel } from '../components/ReadAlongPanel';
-import { DailyStudyCard } from '../components/DailyStudyCard';
+import { BooksPage } from './BooksPage';
+import { StatisticsPage } from './StatisticsPage';
+import { ProfilePage } from './ProfilePage';
+import { ChoiceChip, PageAction, PageHeading, SmallStat } from '../components/PageControls';
 import { SpellingChallengePage } from './SpellingChallengePage';
 import { ConstellationPage } from './ConstellationPage';
 import { SharedWordsPage } from './SharedWordsPage';
 import { WordKnowledgeCard } from '../components/WordKnowledgeCard';
-import { PronunciationSettings } from '../components/PronunciationSettings';
 import { HomeConstellationCard as ConstellationHomeCard } from '../components/HomeConstellationCard';
 import { spellingHint, spellingMatches } from '../utils/SpellingUtils';
 import { bottomContentOffset } from '../utils/SafeAreaUtils';
-import { AdaptiveWindowState, adaptiveWindowState } from '../utils/AdaptiveWindow';
-import { PAGE_MAX_WIDTH, primaryPageMaxWidth, dashboardUsesColumns, pageHorizontalPadding, primaryNavigationRailWidth, responsiveColumnCount, responsiveCardWidth, usesTopNavigation, wordListColumnCount } from '../utils/ResponsiveLayout';
+import { AdaptiveWindowState, adaptiveWindowState, INTEGRATED_TITLE_HEIGHT, WORKSPACE_TITLE_HEIGHT } from '../utils/AdaptiveWindow';
+import { PAGE_MAX_WIDTH, primaryPageMaxWidth, dashboardUsesColumns, pageHorizontalPadding, primaryNavigationRailWidth, responsiveColumnCount, responsiveCardWidth, usesWorkspace, usesSplitStudy, wordListColumnCount } from '../utils/ResponsiveLayout';
+import { destinationTransitionKind, primaryTabEntrySpec, stageTransitionSpec } from '../utils/PageTransitions';
 
-interface ActionOptions { label: string; action: () => void; primary: boolean; }
-interface HeadingOptions { title: string; subtitle: string; id?: string; }
 interface HeaderOptions { title: string; action: () => void; }
-interface StatOptions { value: string; label: string; highlighted?: boolean; }
-interface ChipOptions { label: string; selected: boolean; action: () => void; }
-interface BookCardOptions { book: WordBook; }
+interface LearningToolOptions { name: string; embedded: boolean; }
 
 /** lg breakpoint (>= 840vp): tablet landscape / 2in1 / folded-wide; two-column layouts. */
 const BREAKPOINT_LG: number = 840;
@@ -72,13 +72,22 @@ struct Index {
   @Local recallIds: string[] = [];
   @Local recallVisible: boolean = false;
   @Local tab: number = 0;
+  @Local workspaceTool: string = '';
+  @Local primaryVisible: boolean = true;
   @Local viewportWidth: number = 0;
   @Local viewportHeight: number = 0;
   @Local wordListWidth: number = 0;
   @Local windowState: AdaptiveWindowState = adaptiveWindowState();
   @Local titleCollapsed: boolean[] = [false, false, false, false];
   @Local welcomeStep: number = 0;
+  @Local welcomeDirection: number = 1;
+  @Local tabEntryOpacity: number[] = [1, 1, 1, 1];
+  @Local tabEntryOffsetX: number[] = [0, 0, 0, 0];
+  @Local tabEntryOffsetY: number[] = [0, 0, 0, 0];
+  private preparedTabEntry: number = -1;
   @Local reduceMotion: boolean = true;
+  @Local immersiveSupported: boolean = false;
+  @Local api2601Supported: boolean = false;
   @Local selectedBook: string = 'cet4';
   @Local selectedTarget: number = 10;
   @Local foundation: string = 'beginner';
@@ -88,6 +97,8 @@ struct Index {
   @Local lastJudgedWord: string = '';
   @Local detailVisible: boolean = false;
   @Local mistakesVisible: boolean = false;
+  @Local articlesVisible: boolean = false;
+  @Local learnedVisible: boolean = false;
   @Local recommendation: PracticeRecommendation = new PracticeRecommendation();
   @Local readingPick: ReadingRecommendation = new ReadingRecommendation();
   @Local preferredIds: number[] = [];
@@ -108,8 +119,10 @@ struct Index {
   @Local pronunciationMessage: string = '';
   @Local quickRemaining: number = 180;
   @Local spellingEditing: boolean = false;
+  private splitBeforeKeyboard: boolean = false;
   @Local history: ReviewRecord[] = [];
   @Local words: Word[] = [];
+  @Local workspaceQuery: string = '';
   @Local searchText: string = '';
   @Local listTitle: string = '';
   @Local listBookId: string = '';
@@ -145,12 +158,10 @@ struct Index {
   private readonly animationReduceListener = (enabled: boolean): void => {
     if (this.active) {
       this.reduceMotion = enabled;
+      if (enabled) { this.resetPrimaryTabEntry(); }
       this.pathStack.disableAnimation(enabled);
     }
   };
-  private readonly immersivePrimaryNavigation: CommonModifier = new CommonModifier()
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
-  private readonly defaultPrimaryNavigation: CommonModifier = new CommonModifier();
   private readonly titleButtonMaterial: uiMaterial.ImmersiveMaterial = new uiMaterial.ImmersiveMaterial({
     style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
     interactive: true
@@ -158,6 +169,7 @@ struct Index {
   private openingStudy: boolean = false;
   @Local summaryWords: Word[] = [];
   private pathStack: NavPathStack = new NavPathStack();
+  private preloadedRoutes: Set<string> = new Set<string>();
   private service: LearningService = LearningService.getInstance();
   private startedAt: number = Date.now();
   private searchTimer: number = -1;
@@ -196,6 +208,10 @@ struct Index {
 
   aboutToAppear(): void {
     this.active = true;
+    this.api2601Supported = this.detectApi2601();
+    try {
+      this.immersiveSupported = uiMaterial.isImmersiveMaterialSupported();
+    } catch { this.immersiveSupported = false; }
     try {
       this.reduceMotion = accessibility.isAnimationReduceEnabledSync();
       this.pathStack.disableAnimation(this.reduceMotion);
@@ -239,10 +255,48 @@ struct Index {
     if (this.ready) { this.refresh().catch(() => {}); }
   }
 
+  onBackPress(): boolean {
+    if (!this.workspaceTool || this.pathStack.size() > 0) { return false; }
+    this.closeWorkspaceTool();
+    return true;
+  }
+
   dispatchInitialRoute(): void {
     const route = AppStorage.get<string>('launchRoute') || '';
     const wordId = AppStorage.get<number>('launchWordId') || 0;
     if (route) { this.handleRoute(route, wordId); }
+  }
+
+  private detectApi2601(): boolean {
+    try {
+      return deviceInfo.apiAvailable('26.0.1');
+    } catch {
+      return false;
+    }
+  }
+
+  preloadCommonRoutes(): void {
+    if (!this.api2601Supported || !this.ready || !this.snapshot.settings.onboarded) {
+      return;
+    }
+    try {
+      if (!deviceInfo.apiAvailable('26.0.1')) { return; }
+      if (typeof this.pathStack.preloadPath !== 'function') { return; }
+    } catch { return; }
+    const candidates: string[] = ['PracticeLibrary', 'TodayPlan', 'Articles', 'LearnedWords'];
+    for (const name of candidates) {
+      if (this.preloadedRoutes.has(name)) { continue; }
+      this.preloadedRoutes.add(name);
+      try {
+        if (deviceInfo.apiAvailable('26.0.1')) {
+          this.pathStack.preloadPath(new NavPathInfo(name, ''), {
+            onDestroy: () => { this.preloadedRoutes.delete(name); }
+          }).catch(() => { this.preloadedRoutes.delete(name); });
+        }
+      } catch {
+        this.preloadedRoutes.delete(name);
+      }
+    }
   }
 
   context(): common.UIAbilityContext {
@@ -250,7 +304,8 @@ struct Index {
   }
 
   toast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 2400 });
+    try { this.getUIContext().getPromptAction().showToast({ message: message, duration: 2400 }); }
+    catch (_) { console.warn('词萤提示未显示，当前窗口可能已关闭'); }
   }
 
   async initialize(): Promise<void> {
@@ -327,7 +382,7 @@ struct Index {
 
   private async openRecommendedPractice(): Promise<void> {
     const mode = this.recommendation.mode;
-    if (!mode) { this.pathStack.pushPathByName('Articles', ''); return; }
+    if (!mode) { this.openPrimaryRoute('Articles'); return; }
     this.preferredIds = this.recommendation.wordIds.slice();
     try {
       await AudioFlowService.getInstance().stop();
@@ -336,21 +391,19 @@ struct Index {
     } catch { this.toast('练习暂时无法打开，请重试。'); }
   }
 
-  private openPracticeLibrary(): void {
-    this.preferredIds = []; this.pathStack.pushPathByName('PracticeLibrary', '');
-  }
-
   private startToday(): void {
-    if (this.todayComplete()) { this.pathStack.pushPathByName('Articles', ''); return; }
+    if (this.todayComplete()) { this.openPrimaryRoute('Articles'); return; }
     const session = this.service.getSession();
     this.beginStudy(session.index < session.items.length ? session.mode : 'today');
   }
 
   applyTheme(): void {
     const mode = this.snapshot.settings.themeMode;
-    this.context().getApplicationContext().setColorMode(mode === 'dark' ?
-      ConfigurationConstant.ColorMode.COLOR_MODE_DARK : mode === 'light' ?
-      ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    try {
+      this.context().getApplicationContext().setColorMode(mode === 'dark' ?
+        ConfigurationConstant.ColorMode.COLOR_MODE_DARK : mode === 'light' ?
+        ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    } catch (error) { this.toast('暂时无法切换主题，请稍后重试'); }
   }
 
   handleRoute(route: string, wordId: number): void {
@@ -364,6 +417,7 @@ struct Index {
     this.stopQuickTimer();
     LiveStudyService.getInstance().stop();
     this.pathStack.clear();
+    this.workspaceTool = '';
     if (route === 'todayPlan') {
       this.tab = 0;
       this.pathStack.pushPathByName('TodayPlan', '');
@@ -400,17 +454,42 @@ struct Index {
     else if (route === 'review' || route === 'quick' || route === 'today') { this.beginStudy(route); }
   }
 
+  private routeTransition(name: string): NavigationSystemTransitionType {
+    destinationTransitionKind(name, this.viewportWidth, deviceInfo.deviceType);
+    return NavigationSystemTransitionType.DEFAULT;
+  }
+
   private welcomeTransition(): TransitionEffect {
     if (this.reduceMotion) { return TransitionEffect.IDENTITY; }
+    const spec = stageTransitionSpec(this.viewportWidth, deviceInfo.deviceType);
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 12 }))
-        .animation({ duration: 220, curve: curves.cubicBezierCurve(0.23, 1, 0.32, 1) }),
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: this.welcomeDirection * spec.stepOffsetX }))
+        .animation({ duration: spec.stepDuration, curve: Curve.Friction }),
       TransitionEffect.IDENTITY
+    );
+  }
+
+  private loadingExitTransition(): TransitionEffect {
+    if (this.reduceMotion) { return TransitionEffect.IDENTITY; }
+    const spec = stageTransitionSpec(this.viewportWidth, deviceInfo.deviceType);
+    return TransitionEffect.asymmetric(
+      TransitionEffect.IDENTITY,
+      TransitionEffect.OPACITY.animation({ duration: spec.exitDuration, curve: Curve.Sharp })
+    );
+  }
+
+  private stageEntryTransition(): TransitionEffect {
+    if (this.reduceMotion) { return TransitionEffect.IDENTITY; }
+    const spec = stageTransitionSpec(this.viewportWidth, deviceInfo.deviceType);
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: spec.enterDuration, curve: Curve.Friction }),
+      TransitionEffect.OPACITY.animation({ duration: spec.exitDuration, curve: Curve.Sharp })
     );
   }
 
   private setWelcomeStep(step: number): void {
     if (this.busy || step < 0 || step > 3 || step === this.welcomeStep) { return; }
+    this.welcomeDirection = step > this.welcomeStep ? 1 : -1;
     this.welcomeScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
     this.welcomeStep = step;
   }
@@ -428,7 +507,7 @@ struct Index {
       await this.service.updateSettings(settings);
       await this.refresh();
       if (AppStorage.get<string>('launchRoute')) { this.dispatchInitialRoute(); }
-      else { await this.beginStudy('onboarding'); }
+      else { this.preloadCommonRoutes(); await this.beginStudy('onboarding'); }
     } catch (err) { this.toast('设置没有保存成功，请再试一次。'); }
     this.busy = false;
   }
@@ -486,7 +565,12 @@ struct Index {
     this.answerVisible = true;
     this.recalledMs = Math.max(0, Date.now() - this.startedAt);
     HapticService.pulse(this.snapshot.settings.hapticsEnabled);
-    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => { this.answerOpacity = 1; });
+    if (this.reduceMotion) {
+      this.answerOpacity = 1;
+    } else {
+      const spec = stageTransitionSpec(this.viewportWidth, deviceInfo.deviceType);
+      this.getUIContext().animateTo({ duration: spec.revealDuration, curve: Curve.Friction }, () => { this.answerOpacity = 1; });
+    }
   }
 
   async judge(result: ReviewResult): Promise<void> {
@@ -759,12 +843,12 @@ struct Index {
     }
   }
 
-  async openList(title: string, bookId: string, filter: string): Promise<void> {
+  async openList(title: string, bookId: string, filter: string, query: string = ''): Promise<void> {
     this.listTitle = title;
     this.listBookId = bookId;
     this.renameText = title;
     this.listFilter = filter;
-    this.searchText = '';
+    this.searchText = query.trim();
     this.pathStack.pushPathByName('WordList', bookId);
     await this.search();
   }
@@ -1083,11 +1167,150 @@ struct Index {
 
   isMedium(): boolean { return this.viewportWidth >= BREAKPOINT_MD; }
 
-  useTopNavigation(): boolean { return usesTopNavigation(this.viewportWidth, deviceInfo.deviceType); }
+  useWorkspace(): boolean { return usesWorkspace(this.viewportWidth, deviceInfo.deviceType); }
+
+  private isLearningTool(name: string): boolean {
+    return name === 'PracticeLibrary' || name === 'Articles' || name === 'Sentences' || name === 'Mistakes';
+  }
+
+  private openPrimaryRoute(name: string): void {
+    if (this.busy) { return; }
+    if (name === 'PracticeLibrary') { this.preferredIds = []; }
+    if (this.useWorkspace() && this.pathStack.size() === 0 && this.isLearningTool(name)) {
+      if (name === this.workspaceTool) { return; }
+      if (name === 'PracticeLibrary' || this.workspaceTool === 'Sentences') { this.refreshExperience(); }
+      this.workspaceTool = name;
+      return;
+    }
+    this.pathStack.pushPathByName(name, '');
+  }
+
+  private closeWorkspaceTool(): void {
+    if (this.workspaceTool === 'Sentences') { this.refreshExperience(); }
+    this.workspaceTool = '';
+  }
+
+  private workspaceAction(action: string): void {
+    if (this.pathStack.size() > 0 || this.busy) { return; }
+    if (this.isLearningTool(action)) { this.openPrimaryRoute(action); return; }
+    switch (action) {
+      case 'Search':
+        this.openList('搜索词典', '', 'all', this.workspaceQuery);
+        this.workspaceQuery = '';
+        break;
+      case 'Today': this.startToday(); break;
+      case 'Review': this.beginStudy('review'); break;
+      case 'Word': this.openWord(this.snapshot.dailyWord.id); break;
+      case 'Pronounce':
+        AudioService.getInstance().speak(this.snapshot.dailyWord.word)
+          .catch((error: Error) => { this.toast(error.message || '暂时无法播放发音'); });
+        break;
+      case 'Spelling':
+      case 'Dictation':
+      case 'MeaningChallenge':
+      case 'Cloze':
+        this.preferredIds = [];
+        this.openPractice(action);
+        break;
+      case 'Recommended': this.openRecommendedPractice(); break;
+      case 'Recall': this.openSentenceRecall(); break;
+      case 'Retry': this.refreshExperience(); break;
+      case 'Read':
+        if (this.readingPick.article.id !== 0) { this.openReading(this.readingPick.article.id); }
+        else { this.openPrimaryRoute('Articles'); }
+        break;
+      case 'Constellation': this.pathStack.pushPathByName(action, ''); break;
+    }
+  }
+
+  private titleAction(index: number): void {
+    if (index === 1) { this.pathStack.pushPathByName('Import', ''); }
+    else if (index === 2) { this.exportData(); }
+    else if (index === 3) {
+      this.changeTheme(this.context().config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ? 'light' : 'dark');
+    } else if (this.useWorkspace()) { this.beginStudy('quick'); }
+    else { this.openList('搜索词典', '', 'all'); }
+  }
+
+  private splitStudy(): boolean {
+    // A soft keyboard resizes the window. Keep the focused input mounted until editing ends.
+    if (this.spellingEditing && this.viewportWidth >= 840) { return this.splitBeforeKeyboard; }
+    return usesSplitStudy(this.viewportWidth, this.viewportHeight, deviceInfo.deviceType);
+  }
+
+  private resetPrimaryTabEntry(): void {
+    this.preparedTabEntry = -1;
+    this.tabEntryOpacity = [1, 1, 1, 1];
+    this.tabEntryOffsetX = [0, 0, 0, 0];
+    this.tabEntryOffsetY = [0, 0, 0, 0];
+  }
+
+  preparePrimaryTabEntry(fromIndex: number, toIndex: number): void {
+    if (this.reduceMotion || toIndex < 0 || toIndex >= 4 || fromIndex === toIndex) {
+      this.resetPrimaryTabEntry();
+      return;
+    }
+    if (this.preparedTabEntry === toIndex) {
+      return;
+    }
+    const spec = primaryTabEntrySpec(this.viewportWidth, deviceInfo.deviceType, fromIndex, toIndex);
+    if (spec.duration <= 0) {
+      this.resetPrimaryTabEntry();
+      return;
+    }
+    const startOpacity: number[] = [1, 1, 1, 1];
+    const startOffsetX: number[] = [0, 0, 0, 0];
+    const startOffsetY: number[] = [0, 0, 0, 0];
+    startOpacity[toIndex] = 0;
+    startOffsetX[toIndex] = spec.offsetX;
+    startOffsetY[toIndex] = spec.offsetY;
+    this.tabEntryOpacity = startOpacity;
+    this.tabEntryOffsetX = startOffsetX;
+    this.tabEntryOffsetY = startOffsetY;
+    this.preparedTabEntry = toIndex;
+    try { UIUtils.flushUIUpdates(); } catch {}
+  }
+
+  private playPrimaryTabEntry(fromIndex: number, toIndex: number): void {
+    if (this.reduceMotion || toIndex < 0 || toIndex >= 4 || fromIndex === toIndex) {
+      this.resetPrimaryTabEntry();
+      return;
+    }
+    const spec = primaryTabEntrySpec(this.viewportWidth, deviceInfo.deviceType, fromIndex, toIndex);
+    if (spec.duration <= 0) {
+      this.resetPrimaryTabEntry();
+      return;
+    }
+    if (this.preparedTabEntry !== toIndex) {
+      this.preparePrimaryTabEntry(fromIndex, toIndex);
+    } else {
+      try { UIUtils.flushUIUpdates(); } catch {}
+    }
+    this.preparedTabEntry = -1;
+    try {
+      this.getUIContext().animateTo({ duration: spec.duration, curve: Curve.Friction }, () => {
+        this.tabEntryOpacity = [1, 1, 1, 1];
+        this.tabEntryOffsetX = [0, 0, 0, 0];
+        this.tabEntryOffsetY = [0, 0, 0, 0];
+      });
+    } catch {
+      this.resetPrimaryTabEntry();
+    }
+  }
+
+  switchWorkspaceTab(index: number): void {
+    if (this.pathStack.size() > 0 || index < 0 || index >= 4) { return; }
+    if (index === this.tab) { this.closeWorkspaceTool(); return; }
+    this.preparePrimaryTabEntry(this.tab, index);
+    this.primaryTabsController.changeIndex(index);
+  }
 
   selectTab(index: number): void {
     if (index === this.tab) { return; }
+    const previous: number = this.tab;
+    this.workspaceTool = '';
     this.tab = index;
+    this.playPrimaryTabEntry(previous, index);
     this.refresh().catch(() => {});
   }
 
@@ -1110,6 +1333,20 @@ struct Index {
   useHomeColumns(): boolean { return this.mainContentWidth() >= 720; }
 
   compactMainPage(): boolean { return this.isMedium() && this.viewportHeight < 600; }
+
+  primaryTitleHeight(): number {
+    if (!this.useWorkspace()) { return 56; }
+    return this.windowState.titleButtonInset > 0 ? WORKSPACE_TITLE_HEIGHT : 76;
+  }
+
+  private titleRightPadding(minimum: number): number {
+    return Math.max(minimum, this.windowState.titleButtonInset + 12);
+  }
+
+  private workspaceSearchWidth(index: number): number {
+    const extra = this.titleRightPadding(this.mainTitlePadding()) - this.mainTitlePadding();
+    return Math.min(380, (this.mainContentWidth(index) - extra) * 0.4);
+  }
 
   mainTitlePadding(): number {
     return this.mainPagePadding() + Math.max(0, (this.mainPaneWidth() - PAGE_MAX_WIDTH) / 2);
@@ -1155,47 +1392,15 @@ struct Index {
   }
 
   @Builder
-  Action($$: ActionOptions) {
-    Button($$.label, { type: ButtonType.Normal })
-      .fontSize(16).fontWeight(FontWeight.Medium).height(52).width('100%').borderRadius(18)
-      .backgroundColor($$.primary ? $r('app.color.brand_ink') : $r('app.color.soft_surface'))
-      .fontColor($$.primary ? $r('app.color.inverse_text') : $r('app.color.text_primary'))
-      .enabled(!this.busy).onClick($$.action)
-  }
-
-  @Builder
-  PageHeading($$: HeadingOptions) {
-    Column({ space: 7 }) {
-      Text($$.title).fontSize(this.compactMainPage() ? 24 : 28).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
-      Text($$.subtitle).fontSize(14).fontColor($r('app.color.text_secondary')).lineHeight(22)
-    }.width('100%').alignItems(HorizontalAlign.Start).margin({ bottom: this.compactMainPage() ? 4 : 12 }).id($$.id || '')
-  }
-
-  @Builder
   BackHeader($$: HeaderOptions) {
     Row({ space: 12 }) {
       Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('app.color.text_primary')])
       }.width(40).height(40).padding(0)
-        .systemMaterial(this.titleButtonMaterial).accessibilityText('返回').onClick($$.action)
+        .systemMaterial(this.immersiveSupported ? this.titleButtonMaterial : undefined).accessibilityText('返回').onClick($$.action)
       Text($$.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).layoutWeight(1)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
     }.width('100%').height('100%').padding({ left: 20, right: 20 }).expandSafeArea([SafeAreaType.SYSTEM])
-  }
-
-  @Builder
-  SmallStat($$: StatOptions) {
-    Column({ space: 6 }) {
-      Text($$.value).fontSize(25).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
-      Text($$.label).fontSize(12).fontColor($$.highlighted ? $r('app.color.glow_secondary') : $r('app.color.text_secondary'))
-    }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  Chip($$: ChipOptions) {
-    Button($$.label, { type: ButtonType.Normal }).fontSize(14).height(44).borderRadius(14).layoutWeight(1)
-      .backgroundColor($$.selected ? $r('app.color.glow') : $r('app.color.surface'))
-      .fontColor($r('app.color.text_primary')).onClick($$.action)
   }
 
   @Builder
@@ -1207,7 +1412,7 @@ struct Index {
           Text('LexiGlow').fontSize(13).letterSpacing(3).fontColor($r('app.color.text_secondary'))
           Blank()
           Text(`${this.welcomeStep + 1} / 4`).fontSize(13).fontColor($r('app.color.text_secondary'))
-        }.width('100%')
+        }.width('100%').padding({ right: this.windowState.titleButtonInset })
         ForEach([this.welcomeStep], (step: number) => {
           Column({ space: 24 }) {
             this.WelcomeStep(step)
@@ -1232,10 +1437,10 @@ struct Index {
         Text('每天一点光，慢慢记住更多词。\n从 3 个词开始，也是一份进步。')
           .fontSize(16).fontColor($r('app.color.text_secondary')).lineHeight(29).textAlign(TextAlign.Center)
       }.width('100%').padding({ top: 50, bottom: 48 })
-      this.Action({ label: '开始点亮第一个词  →', action: () => { this.setWelcomeStep(1); }, primary: true })
+      PageAction({ busy: this.busy, label: '开始点亮第一个词  →', action: () => { this.setWelcomeStep(1); }, primary: true })
       Text('无需注册 · 学习记录保存在本机').fontSize(13).fontColor($r('app.color.text_secondary'))
     } else if (step === 1) {
-      this.PageHeading({ title: '你想向哪里出发？', subtitle: '选一本词书，之后随时可以换。' })
+      PageHeading({ compact: this.compactMainPage(), title: '你想向哪里出发？', subtitle: '选一本词书，之后随时可以换。' })
       ForEach(this.snapshot.books.filter((book: WordBook) => !book.id.startsWith('custom')), (book: WordBook) => {
         Button({ type: ButtonType.Normal }) {
           Row() {
@@ -1248,18 +1453,18 @@ struct Index {
         }.width('100%').borderRadius(20).backgroundColor(this.selectedBook === book.id ?
           $r('app.color.glow') : $r('app.color.surface')).onClick(() => { this.selectedBook = book.id; })
       }, (book: WordBook) => JSON.stringify(book))
-      this.Action({ label: '继续', action: () => { this.setWelcomeStep(2); }, primary: true })
+      PageAction({ busy: this.busy, label: '继续', action: () => { this.setWelcomeStep(2); }, primary: true })
     } else if (step === 2) {
-      this.PageHeading({ title: '从你现在的节奏开始', subtitle: '选择起点，会为你推荐下一步的每日目标。' })
+      PageHeading({ compact: this.compactMainPage(), title: '从你现在的节奏开始', subtitle: '选择起点，会为你推荐下一步的每日目标。' })
       this.FoundationOption('beginner', '刚开始', '先熟悉核心词，每次只学一点。')
       this.FoundationOption('regular', '有一点基础', '新词和复习，保持一个舒服的比例。')
       this.FoundationOption('sprint', '正在冲刺', '优先稳住到期词，再认识新词。')
-      this.Action({ label: '继续', action: () => { this.setWelcomeStep(3); }, primary: true })
+      PageAction({ busy: this.busy, label: '继续', action: () => { this.setWelcomeStep(3); }, primary: true })
     } else {
-      this.PageHeading({ title: '每天留一点时间给自己', subtitle: '先定一个小目标，之后可在“我的”中调整。' })
+      PageHeading({ compact: this.compactMainPage(), title: '每天留一点时间给自己', subtitle: '先定一个小目标，之后可在“我的”中调整。' })
       Row({ space: 8 }) {
         ForEach([10, 20, 30, 50], (target: number) => {
-          this.Chip({ label: `${target} 词`, selected: this.selectedTarget === target, action: () => { this.selectedTarget = target; } })
+          ChoiceChip({ label: `${target} 词`, selected: this.selectedTarget === target, action: () => { this.selectedTarget = target; } })
         }, (target: number) => `${target}`)
       }.width('100%')
       Column({ space: 12 }) {
@@ -1268,7 +1473,7 @@ struct Index {
         Text('提醒默认关闭。体验之后，可以在“我的”里选一个适合你的时间。')
           .fontSize(15).fontColor($r('app.color.text_secondary')).lineHeight(25)
       }.padding(24).width('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.surface')).borderRadius(24)
-      this.Action({ label: '先体验 3 个词  →', action: () => { this.finishOnboarding(); }, primary: true })
+      PageAction({ busy: this.busy, label: '先体验 3 个词  →', action: () => { this.finishOnboarding(); }, primary: true })
       Text('先回忆，再看答案。忘记也是学习的一部分。').fontSize(13).fontColor($r('app.color.text_secondary'))
     }
   }
@@ -1329,7 +1534,7 @@ struct Index {
         Blank()
         Text(`约 ${this.snapshot.plan.estimatedMinutes} 分钟`).fontSize(13).fontColor($r('app.color.glow_secondary'))
       }.width('100%')
-      this.Action({ label: this.todayActionLabel(), action: () => { this.startToday(); }, primary: true })
+      PageAction({ busy: this.busy, label: this.todayActionLabel(), action: () => { this.startToday(); }, primary: true })
     }.padding(this.compactMainPage() ? 20 : 24).width('100%').backgroundColor($r('app.color.glow')).borderRadius(28)
   }
 
@@ -1339,7 +1544,7 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 22 }) {
-            this.PageHeading({ title: '今天，按自己的节奏来。', subtitle: `${dateKey()} · 查看今天的新词与复习目标` })
+            PageHeading({ compact: this.compactMainPage(), title: '今天，按自己的节奏来。', subtitle: `${dateKey()} · 查看今天的新词与复习目标` })
             this.HomePlanCard()
           }.padding(24).width('100%').constraintSize({ maxWidth: 680 })
         }.width('100%').justifyContent(FlexAlign.Center)
@@ -1405,17 +1610,17 @@ struct Index {
   HomeSceneCard() {
     Column({ space: 12 }) {
       Text('换一种方式记住它').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).width('100%')
-      this.Action({ label: '听词磨耳朵  ·  闭眼回忆', action: () => { this.openActivity('AudioFlow'); }, primary: false })
-      this.Action({ label: '错题本 · 集中巩固', action: () => { this.pathStack.pushPathByName('Mistakes', ''); }, primary: false })
-      this.Action({ label: '语境填空 · 在句子里用词', action: () => { this.openPractice('Cloze'); }, primary: false })
-      this.Action({ label: '听音写词 · 5 词 90 秒', action: () => { this.openPractice('Dictation'); }, primary: false })
-      this.Action({ label: '拼写速记  ·  5 词 90 秒', action: () => {
+      PageAction({ busy: this.busy, label: '听词磨耳朵  ·  闭眼回忆', action: () => { this.openActivity('AudioFlow'); }, primary: false })
+      PageAction({ busy: this.busy, label: '错题本 · 集中巩固', action: () => { this.openPrimaryRoute('Mistakes'); }, primary: false })
+      PageAction({ busy: this.busy, label: '语境填空 · 在句子里用词', action: () => { this.openPractice('Cloze'); }, primary: false })
+      PageAction({ busy: this.busy, label: '听音写词 · 5 词 90 秒', action: () => { this.openPractice('Dictation'); }, primary: false })
+      PageAction({ busy: this.busy, label: '拼写速记  ·  5 词 90 秒', action: () => {
         AudioFlowService.getInstance().stop().then(() => { this.pathStack.pushPathByName('Spelling', ''); })
           .catch(() => { this.toast('听词暂未停止，请稍后再打开拼写速记。'); });
       }, primary: false })
-      this.Action({ label: '书桌伴读  ·  静音翻页时钟', action: () => { this.openActivity('Desk'); }, primary: false })
+      PageAction({ busy: this.busy, label: '书桌伴读  ·  静音翻页时钟', action: () => { this.openActivity('Desk'); }, primary: false })
       if (this.nightAvailable) {
-        this.Action({ label: '晚间 30 秒过电影', action: () => { this.openActivity('Night'); }, primary: false })
+        PageAction({ busy: this.busy, label: '晚间 30 秒过电影', action: () => { this.openActivity('Night'); }, primary: false })
       }
     }.padding(22).width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
   }
@@ -1425,9 +1630,9 @@ struct Index {
     Column({ space: 18 }) {
       Text('积累的一点光').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
       Row({ space: 12 }) {
-        this.SmallStat({ value: `${this.snapshot.stats.totalLearned}`, label: '已学单词' })
-        this.SmallStat({ value: `${this.snapshot.stats.mastered}`, label: '已掌握' })
-        this.SmallStat({ value: `${this.snapshot.stats.streak}`, label: '连续学习天' })
+        SmallStat({ value: `${this.snapshot.stats.totalLearned}`, label: '已学单词' })
+        SmallStat({ value: `${this.snapshot.stats.mastered}`, label: '已掌握' })
+        SmallStat({ value: `${this.snapshot.stats.streak}`, label: '连续学习天' })
       }.width('100%')
     }.width('100%').padding(this.compactMainPage() ? 20 : 24)
       .alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.surface')).borderRadius(24)
@@ -1440,13 +1645,13 @@ struct Index {
         .fontColor($r('app.color.text_primary')).width('100%')
       if (this.recommendation.mode) {
         Text(this.recommendation.reason).fontSize(14).lineHeight(24).fontColor($r('app.color.text_secondary')).width('100%')
-        this.Action({ label: this.recommendation.title, action: () => { this.openRecommendedPractice(); }, primary: false })
+        PageAction({ busy: this.busy, label: this.recommendation.title, action: () => { this.openRecommendedPractice(); }, primary: false })
       }
       if (this.recallDueIds.length > 0) {
-        this.Action({ label: `可选 · 回忆之前收藏的 ${this.recallDueIds.length} 条原句`,
+        PageAction({ busy: this.busy, label: `可选 · 回忆之前收藏的 ${this.recallDueIds.length} 条原句`,
           action: () => { this.openSentenceRecall(); }, primary: false })
       }
-      this.Action({ label: '专项练习 · 自己选一种方式', action: () => { this.openPracticeLibrary(); }, primary: false })
+      PageAction({ busy: this.busy, label: '专项练习 · 自己选一种方式', action: () => { this.openPrimaryRoute('PracticeLibrary'); }, primary: false })
       if (this.experienceError) { Button(this.experienceError).fontColor($r('app.color.text_secondary')).onClick(() => { this.refreshExperience(); }) }
     }.padding(22).width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
   }
@@ -1462,7 +1667,7 @@ struct Index {
       if (this.readingPick.reason) {
         Text(this.readingPick.reason).fontSize(13).lineHeight(22).fontColor($r('app.color.text_secondary')).width('100%')
       }
-      this.Action({ label: this.readingPick.paragraphIndex > 0 && !this.readingPick.completed ? '接着上次读 →' : '读一小篇 →',
+      PageAction({ busy: this.busy, label: this.readingPick.paragraphIndex > 0 && !this.readingPick.completed ? '接着上次读 →' : '读一小篇 →',
         action: () => { if (this.readingPick.article.id !== 0) { this.openReading(this.readingPick.article.id); }
           else { this.pathStack.pushPathByName('Articles', ''); } }, primary: false })
     }.padding(22).width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
@@ -1484,7 +1689,7 @@ struct Index {
   @Builder
   Home() {
     Column({ space: this.compactMainPage() ? 14 : 18 }) {
-      this.PageHeading({ id: 'tab-heading-0', title: '今天，也只学一点点。', subtitle: this.snapshot.stats.streak > 0 ?
+      PageHeading({ compact: this.compactMainPage(), id: 'tab-heading-0', title: '今天，也只学一点点。', subtitle: this.snapshot.stats.streak > 0 ?
         `连续学习 ${this.snapshot.stats.streak} 天 · 每一次回忆都在积累` : '欢迎回来。今天从几个词开始就好。' })
       if (this.useHomeColumns()) {
         Row({ space: 24 }) {
@@ -1514,287 +1719,104 @@ struct Index {
   }
 
   @Builder
-  BookCard($$: BookCardOptions) {
-    Column({ space: 14 }) {
-      Row() {
-        Column({ space: 5 }) {
-          Text($$.book.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-          Text(`${$$.book.learnedCount} / ${$$.book.totalCount} 词已学习`).fontSize(13)
-            .fontColor($$.book.id === this.snapshot.settings.currentBookId ? $r('app.color.glow_secondary') : $r('app.color.text_secondary'))
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if ($$.book.id === this.snapshot.settings.currentBookId) {
-          Text('学习中').fontSize(12).fontColor($r('app.color.success'))
-        } else {
-          Button('选用').fontSize(13).height(40).backgroundColor($r('app.color.soft_surface'))
-            .fontColor($r('app.color.text_primary')).onClick(() => { this.setBook($$.book.id); })
+  StudyPrompt() {
+    Text(this.session.items[this.session.index]?.type === 'review' ? '再次见面' : '认识一个新词')
+      .fontSize(13).letterSpacing(2).fontColor($r('app.color.text_secondary'))
+    Text(this.microSpellingActive() && !this.answerVisible ? spellingHint(this.currentWord.word) : this.currentWord.word)
+      .maxFontSize(this.isWide() ? 52 : 40).minFontSize(24).fontWeight(FontWeight.Medium).fontFamily('serif')
+      .fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center).maxLines(2)
+      .gesture(LongPressGesture().onAction(() => { this.copyWord(); }))
+    Row({ space: 12 }) {
+      Text(this.currentWord.phonetic).constraintSize({ maxWidth: '75%' }).fontSize(16).fontColor($r('app.color.text_secondary'))
+      Button('♪').width(48).height(48).fontSize(24).backgroundColor($r('app.color.soft_surface'))
+        .fontColor($r('app.color.text_primary')).accessibilityText('播放英文发音').onClick(() => { this.pronounce(this.currentWord.word); })
+    }
+    if (this.pronunciationMessage) {
+      Text(this.pronunciationMessage).fontSize(13).lineHeight(22)
+        .fontColor($r('app.color.text_secondary')).width('100%')
+    }
+  }
+
+  @Builder
+  StudyRecall() {
+    if (this.answerVisible) {
+      Column({ space: 20 }) {
+        if (this.spellingFeedback) { Text(this.spellingFeedback).fontSize(15).fontColor($r('app.color.success')) }
+        Text(this.currentWord.meaning).fontSize(22).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary')).lineHeight(32).width('100%')
+        WordKnowledgeCard({ enrichment: this.enrichment, autoExpand: this.currentProgress.consecutiveFailures >= 2,
+          onOpenWord: (id: number) => { this.openRelatedWord(id); } })
+        if (this.currentWord.example) {
+          Divider().color($r('app.color.divider'))
+          Text(this.currentWord.example).fontSize(18).fontColor($r('app.color.text_primary')).lineHeight(29).width('100%')
+          Text(this.currentWord.translation).fontSize(15).fontColor($r('app.color.text_secondary')).lineHeight(25).width('100%')
         }
-      }.width('100%')
-      Progress({ value: $$.book.learnedCount, total: Math.max(1, $$.book.totalCount), type: ProgressType.Linear })
-        .color($r('app.color.success')).backgroundColor($r('app.color.soft_surface')).style({ strokeWidth: 4 })
-      Text($$.book.description).fontSize(12)
-        .fontColor($$.book.id === this.snapshot.settings.currentBookId ? $r('app.color.glow_secondary') : $r('app.color.text_secondary'))
-        .lineHeight(20).width('100%').maxLines(3)
-      Button('浏览单词  →', { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
-        .fontSize(14).height(40).systemMaterial(uiMaterial.Material.empty).backgroundColor(Color.Transparent)
-        .fontColor($r('app.color.text_primary')).onClick(() => { this.openList($$.book.name, $$.book.id, 'all'); })
-    }.width(this.cardGridWidth(12, 320, 3)).padding(22)
-      .backgroundColor($$.book.id === this.snapshot.settings.currentBookId ?
-        $r('app.color.glow') : $r('app.color.surface')).borderRadius(24)
+      }.padding(26).width('100%').backgroundColor($r('app.color.surface')).borderRadius(26)
+        .opacity(this.answerOpacity).translate({ y: (1 - this.answerOpacity) * 8 })
+    } else {
+      if (this.microSpellingActive()) {
+        Text(this.currentWord.meaning).fontSize(20).lineHeight(31).fontColor($r('app.color.text_primary'))
+        TextInput({ text: this.spellingAnswer, placeholder: '中间字母，或完整单词' }).height(56).maxLength(30)
+          .fontColor($r('app.color.text_primary')).backgroundColor($r('app.color.surface'))
+          .onChange((value: string) => { this.spellingAnswer = value; })
+          .onFocus(() => { this.splitBeforeKeyboard = this.splitStudy(); this.spellingEditing = true; }).onBlur(() => { this.spellingEditing = false; })
+          .onSubmit(() => { this.checkMicroSpelling(); })
+        Button('检查拼写').height(48).backgroundColor($r('app.color.soft_surface')).fontColor($r('app.color.text_primary'))
+          .onClick(() => { this.checkMicroSpelling(); })
+      } else {
+        Text('先想一想，它的意思是什么？').fontSize(16).fontColor($r('app.color.text_secondary')).margin({ top: this.splitStudy() ? 0 : 36 })
+        WordExperiencePanel({ wordId: this.currentWord.id, compact: true })
+      }
+    }
+    if (this.currentProgress.lastResponseMs > 3500 || this.currentProgress.consecutiveFailures >= 2) {
+      Text('这个词值得慢慢巩固，可以借助搭配和辨析。').fontSize(12).lineHeight(22).fontColor($r('app.color.text_secondary'))
+    }
   }
 
   @Builder
-  Books() {
-    Column({ space: 18 }) {
-      this.PageHeading({ id: 'tab-heading-1', title: '每一本，都慢慢读。', subtitle: '词书可以切换，记忆不会重新归零。' })
-      this.Action({ label: '今日读得懂 · 精选短文与我的文章', action: () => { this.pathStack.pushPathByName('Articles', ''); }, primary: false })
-      this.Action({ label: '我的原句 · 留下遇见单词的时刻', action: () => { this.pathStack.pushPathByName('Sentences', ''); }, primary: false })
-      Flex({ direction: this.useHomeColumns() ? FlexDirection.Row : FlexDirection.Column,
-        space: { main: LengthMetrics.vp(this.useHomeColumns() ? 12 : 18) } }) {
-        Column() {
-          this.Action({ label: '⌕  搜索单词或中文释义', action: () => { this.openList('搜索词典', '', 'all'); }, primary: false })
-        }.width(this.useHomeColumns() ? this.cardGridWidth(12, 300, 2) : '100%')
-        Column() {
-          this.Action({ label: `已学单词 ${this.snapshot.stats.totalLearned} · 按日期查看  →`, action: () => {
-            this.pathStack.pushPathByName('LearnedWords', '');
-          }, primary: false })
-        }.width(this.useHomeColumns() ? this.cardGridWidth(12, 300, 2) : '100%')
-      }.width('100%')
-      Text('正在学习').fontSize(13).fontColor($r('app.color.text_secondary')).width('100%')
-      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Start,
-        space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(14) } }) {
-        ForEach(this.snapshot.books, (book: WordBook) => {
-          this.BookCard({ book: book })
-        }, (book: WordBook) => JSON.stringify(book))
-      }.width('100%')
-      Row({ space: 12 }) {
-        this.Chip({ label: `生词本 ${this.snapshot.newWordCount}`, selected: false, action: () => { this.openList('我的生词本', '', 'new'); } })
-        this.Chip({ label: `收藏 ${this.snapshot.favoriteCount}`, selected: false, action: () => { this.openList('我的收藏', '', 'favorites'); } })
-      }.width('100%')
-      this.Action({ label: '+  导入自己的词书', action: () => { this.pathStack.pushPathByName('Import', ''); }, primary: false })
-      Text('内置考试标签词库以来源说明为准，也可导入自己的词书。').fontSize(12)
-        .fontColor($r('app.color.text_secondary')).lineHeight(20).width('100%')
-    }.width('100%')
-  }
-
-  @Builder
-  StatTodayCard() {
-    Column({ space: 18 }) {
-      Text('今天的一点光').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-      Row() {
-        this.SmallStat({ value: `${this.snapshot.plan.newDone}`, label: '新词' })
-        this.SmallStat({ value: `${this.snapshot.plan.reviewDone}`, label: '复习次数' })
-        this.SmallStat({ value: `${Math.round(this.snapshot.stats.successRate)}%`, label: '本周复习成功率' })
-      }.width('100%')
-    }.alignItems(HorizontalAlign.Start).padding(24)
-      .width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  @Builder
-  StatStrengthCard() {
-    Column({ space: 18 }) {
-      Row() {
-        Text('记忆强度').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-        Blank()
-        Text('回忆越稳定，光越亮').fontSize(12).fontColor($r('app.color.text_secondary'))
-      }.width('100%')
-      ForEach([0, 1, 2, 3], (index: number) => {
-        Row({ space: 12 }) {
-          Text(['陌生', '模糊', '熟悉', '掌握'][index]).fontSize(14).fontColor($r('app.color.text_secondary')).width(42)
-          Progress({ value: this.snapshot.stats.strengthCounts[index] || 0,
-            total: Math.max(1, this.snapshot.stats.totalLearned), type: ProgressType.Linear })
-            .color([$r('app.color.strength_low'), $r('app.color.strength_mid'), $r('app.color.glow_deep'), $r('app.color.success')][index])
-            .backgroundColor($r('app.color.soft_surface')).style({ strokeWidth: 10 }).layoutWeight(1)
-          Text(`${this.snapshot.stats.strengthCounts[index] || 0}`).fontSize(14).fontColor($r('app.color.text_primary')).width(30)
-        }.width('100%')
-      }, (index: number) => `${index}`)
-    }.padding(24).width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  @Builder
-  StatWeekCard() {
-    Column({ space: 18 }) {
-      Text('最近 7 天 · 学习与复习').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-      Row({ space: 8 }) {
-        ForEach(this.snapshot.stats.days.slice(-7), (day: DaySummary) => {
-          Column({ space: 9 }) {
-            Text(`${day.totalCount}`).fontSize(13).fontColor($r('app.color.text_primary'))
-            Column() {}.width('100%').height(Math.max(8, Math.min(92, day.totalCount * 3)))
-              .backgroundColor(day.totalCount > 0 ? $r('app.color.success') : $r('app.color.soft_surface')).borderRadius(7)
-            Text(day.date.slice(5)).fontSize(10).fontColor($r('app.color.text_secondary'))
-          }.layoutWeight(1).justifyContent(FlexAlign.End).height(128)
-        }, (day: DaySummary) => JSON.stringify(day))
-      }.width('100%')
-      Text('完成 5 个复习词，也是一个轻学习日。').fontSize(12).fontColor($r('app.color.text_secondary'))
-    }.alignItems(HorizontalAlign.Start).padding(24)
-      .width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  @Builder
-  StatCalendarCard() {
+  StudyControls() {
     Column({ space: 14 }) {
-      Text('学习日历 · 最近 28 天').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-      Grid() {
-        ForEach(this.snapshot.stats.days.slice(-28), (day: DaySummary) => {
-          GridItem() {
-            Text(day.date.slice(8)).fontSize(12).width('100%').height(36).textAlign(TextAlign.Center)
-              .fontColor(day.newCount > 0 || day.reviewCount > 0 ? $r('app.color.inverse_text') : $r('app.color.text_secondary'))
-              .backgroundColor(day.newCount > 0 || day.reviewCount > 0 ? $r('app.color.success') :
-                day.glowing ? $r('app.color.glow') : $r('app.color.soft_surface')).borderRadius(8)
-              .accessibilityText(`${day.date} 新词 ${day.newCount} 个，复习 ${day.reviewCount} 次${day.glowing ? '，已补光' : day.totalCount === 0 ? '，等待重新点亮' : ''}`)
-          }
-        }, (day: DaySummary) => JSON.stringify(day))
-      }.columnsTemplate('1fr 1fr 1fr 1fr 1fr 1fr 1fr').columnsGap(6).rowsGap(6).height(164)
-      Text('暗下的光，等待重新点亮。补光日以淡金色显示。').fontSize(12).lineHeight(22).fontColor($r('app.color.text_secondary'))
-    }.alignItems(HorizontalAlign.Start).padding(24)
-      .width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  private todaySummary(): DaySummary {
-    const key = dateKey(Date.now());
-    return this.snapshot.stats.days.find((day: DaySummary) => day.date === key) || new DaySummary();
-  }
-
-  @Builder
-  StatisticsPage() {
-    Column({ space: 20 }) {
-      this.PageHeading({ id: 'tab-heading-2', title: '记住的，正在变多。', subtitle: '每一次认真回忆，都算数。' })
-      this.Action({ label: `错题本 · ${this.snapshot.mistakeCount}  →`, action: () => { this.pathStack.pushPathByName('Mistakes', ''); }, primary: false })
-      Row({ space: 16 }) {
-        this.SmallStat({ value: `${this.snapshot.stats.totalLearned}`, label: '已学习', highlighted: true })
-        this.SmallStat({ value: `${this.snapshot.stats.mastered}`, label: '已掌握', highlighted: true })
-        this.SmallStat({ value: `${this.snapshot.stats.streak}`, label: '连续学习天', highlighted: true })
-      }.width('100%').padding(24).backgroundColor($r('app.color.glow')).borderRadius(24)
-      if (this.useDashboardColumns()) {
-        Row({ space: 20 }) {
-          Column({ space: 20 }) {
-            this.StatTodayCard()
-            this.StatCalendarCard()
-          }.layoutWeight(1)
-          Column({ space: 20 }) {
-            this.StatStrengthCard()
-            this.StatWeekCard()
-          }.layoutWeight(1)
-        }.width('100%').alignItems(VerticalAlign.Top)
-      } else {
-        Column({ space: 20 }) {
-          this.StatTodayCard()
-          this.StatStrengthCard()
-          this.StatWeekCard()
-          this.StatCalendarCard()
+      if (this.undoAvailable) {
+        Button(`已判断 ${this.lastJudgedWord} · 撤销`).height(40).width('100%')
+          .backgroundColor($r('app.color.soft_surface')).fontColor($r('app.color.text_primary'))
+          .enabled(!this.busy).onClick(() => { this.undoJudgment(); })
+      }
+      if (this.answerVisible) {
+        Row({ space: 9 }) {
+          this.Judgment('不认识', '早点再见一次', ReviewResult.FORGET)
+          this.Judgment('模糊', '再巩固一下', ReviewResult.FUZZY)
+          this.Judgment('认识', '能回忆核心意思', ReviewResult.KNOW)
         }.width('100%')
+      } else { PageAction({ busy: this.busy, label: '显示释义', action: () => { this.showAnswer(); }, primary: true }); }
+      if (this.viewportHeight >= 480) {
+        Text(this.isWide() ? '空格/Enter 释义 · 1/J 不认识 · 2/K 模糊 · 3/L 认识 · P/R 发音 · S 收藏 · Esc 返回' :
+          '忘记也没关系，我们会安排下次见面。').fontSize(12).fontColor($r('app.color.text_secondary'))
       }
-      DailyStudyCard({ date: dateKey(Date.now()), newCount: this.todaySummary().newCount, reviewCount: this.todaySummary().reviewCount,
-        minutes: Math.round(this.todaySummary().durationMs / 60000) })
-      if (this.snapshot.stats.glowDays.length > 0) {
-        Text('用今天的光，温暖了昨天遗漏的记忆。').fontSize(14).fontColor($r('app.color.success')).width('100%')
-      }
-      Text(this.snapshot.stats.totalLearned === 0 ? '先点亮 3 个词，这里就会留下你的第一份记录。' :
-        `这周，有 ${this.snapshot.stats.weekMastered} 个词进入掌握阶段。`)
-        .fontSize(14).fontColor($r('app.color.success')).lineHeight(22).width('100%')
-    }.width('100%')
+    }.padding({ left: this.splitStudy() ? 0 : 24, right: this.splitStudy() ? 0 : 24,
+      bottom: Math.max(16, this.windowState.bottomInset), top: this.viewportHeight < 480 ? 6 : 12 })
+      .width('100%').constraintSize({ maxWidth: 640 })
   }
 
   @Builder
-  ProfileTargetCard() {
-    Column({ space: 16 }) {
-      Text('每日新词目标').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-      Row({ space: 7 }) {
-        ForEach([10, 20, 30, 50], (target: number) => {
-          this.Chip({ label: `${target} 词`, selected: this.snapshot.settings.dailyNewTarget === target, action: () => { this.saveTarget(target); } })
-        }, (target: number) => `${target}`)
-      }.width('100%')
-      Text('每日计划按此目标安排新词，复习单独计算。').fontSize(12).lineHeight(20).fontColor($r('app.color.text_secondary'))
-    }.width('100%').padding(22).alignItems(HorizontalAlign.Start)
-      .backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  @Builder
-  ProfilePreferenceCard() {
-    Column({ space: 16 }) {
-      Text('学习偏好').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-      Row() {
-        Text('自动读出单词').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.snapshot.settings.autoPronounce })
-          .selectedColor($r('app.color.success')).onChange((value: boolean) => { this.changeAutoPronounce(value); })
-      }.width('100%')
-      PronunciationSettings()
-      Divider().color($r('app.color.divider'))
-      Row() {
-        Text('熟词复习先试拼写').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.snapshot.settings.spellingRecall })
-          .selectedColor($r('app.color.success')).onChange((value: boolean) => {
-            const settings = this.copySettings(); settings.spellingRecall = value; this.saveSettings(settings);
-          })
-      }.width('100%')
-      Row() {
-        Text('轻触反馈').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.snapshot.settings.hapticsEnabled })
-          .selectedColor($r('app.color.success')).onChange((value: boolean) => {
-            const settings = this.copySettings(); settings.hapticsEnabled = value; this.saveSettings(settings);
-          })
-      }.width('100%')
-    }.width('100%').padding(22).alignItems(HorizontalAlign.Start)
-      .backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  @Builder
-  ProfileAppearanceCard() {
-    Column({ space: 16 }) {
-      Text('外观').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-      Row({ space: 8 }) {
-        this.Chip({ label: '跟随系统', selected: this.snapshot.settings.themeMode === 'system', action: () => { this.changeTheme('system'); } })
-        this.Chip({ label: '浅色', selected: this.snapshot.settings.themeMode === 'light', action: () => { this.changeTheme('light'); } })
-        this.Chip({ label: '深色', selected: this.snapshot.settings.themeMode === 'dark', action: () => { this.changeTheme('dark'); } })
-      }.width('100%')
-    }.width('100%').padding(22).alignItems(HorizontalAlign.Start)
-      .backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  @Builder
-  ProfileActions() {
-    Column({ space: 12 }) {
-      this.Action({ label: '学习提醒  ·  ' + (this.snapshot.settings.reminderEnabled ? '已开启' : '未开启'), action: () => { this.pathStack.pushPathByName('Reminders', ''); }, primary: false })
-      this.Action({ label: '导出学习数据', action: () => { this.exportData(); }, primary: false })
-      this.Action({ label: '从备份恢复进度', action: () => { this.selectBackup(); }, primary: false })
-      this.Action({ label: '数据与隐私', action: () => { this.pathStack.pushPathByName('Privacy', ''); }, primary: false })
-    }.width('100%')
-  }
-
-  @Builder
-  ProfileDataCard() {
-    Column({ space: 16 }) {
-      Text('数据与提醒').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-      this.ProfileActions()
-    }.width('100%').padding(22).alignItems(HorizontalAlign.Start)
-      .backgroundColor($r('app.color.surface')).borderRadius(24)
-  }
-
-  @Builder
-  Profile() {
-    Column({ space: 20 }) {
-      this.PageHeading({ id: 'tab-heading-3', title: '按自己的节奏来。', subtitle: '这里的设置，都是为了学得更舒服。' })
-      if (this.useDashboardColumns()) {
-        Row({ space: 20 }) {
-          Column({ space: 20 }) {
-            this.ProfileTargetCard()
-            this.ProfilePreferenceCard()
-          }.layoutWeight(1)
-          Column({ space: 20 }) {
-            this.ProfileAppearanceCard()
-            this.ProfileDataCard()
-          }.layoutWeight(1)
-        }.width('100%').alignItems(VerticalAlign.Top)
-      } else {
-        Column({ space: 20 }) {
-          this.ProfileTargetCard()
-          this.ProfilePreferenceCard()
-          this.ProfileAppearanceCard()
-          this.ProfileActions()
-        }.width('100%')
-      }
-      Text('词萤 LexiGlow  1.3.0\n让单词一点一点亮起来').fontSize(12).lineHeight(21)
-        .fontColor($r('app.color.text_secondary')).textAlign(TextAlign.Center).width('100%').margin({ top: 8 })
-    }.width('100%')
+  StudyColumns() {
+    Row({ space: 24 }) {
+      Scroll() {
+        Column({ space: 24 }) {
+          this.StudyPrompt()
+        }.width('100%').padding(24)
+      }.layoutWeight(0.9).height('100%').align(Alignment.Center).scrollBar(BarState.Auto)
+        .backgroundColor($r('app.color.glow')).borderRadius(28).clip(true)
+      Column() {
+        Scroll() {
+          Column({ space: 18 }) {
+            this.StudyRecall()
+          }.width('100%').padding({ top: 12, bottom: 12 })
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+          .align(Alignment.Center)
+        this.StudyControls()
+      }.layoutWeight(1.1).height('100%')
+    }.width('100%').constraintSize({ maxWidth: 1200 }).layoutWeight(1)
+      .padding({ left: 26, right: 26, top: 20, bottom: 16 })
   }
 
   @Builder
@@ -1803,93 +1825,37 @@ struct Index {
       Row() {
         Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
           SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(24).fontColor([$r('app.color.text_primary')])
-        }.width(48).height(48).padding(0).systemMaterial(this.titleButtonMaterial)
+        }.width(48).height(48).padding(0).systemMaterial(this.immersiveSupported ? this.titleButtonMaterial : undefined)
           .accessibilityText('保存进度并返回').onClick(() => { this.leaveStudy(); })
         Text(`${Math.min(this.session.index + 1, this.session.items.length)} / ${this.session.items.length}`)
           .fontSize(15).fontColor($r('app.color.text_secondary')).layoutWeight(1).textAlign(TextAlign.Center)
         Button(this.currentProgress.favorite ? '★' : '☆').width(48).height(48).fontSize(25)
           .backgroundColor(Color.Transparent).fontColor($r('app.color.text_primary'))
           .accessibilityText(this.currentProgress.favorite ? '取消收藏' : '收藏单词').onClick(() => { this.toggleFavorite(); })
-      }.padding({ left: 14, right: 14 }).width('100%')
+      }.padding({ left: 14, right: this.titleRightPadding(14) }).width('100%')
+        .height(this.windowState.titleButtonInset > 0 ? INTEGRATED_TITLE_HEIGHT : 48)
+        .constraintSize({ maxWidth: this.splitStudy() ? 1200 : '100%' })
       Progress({ value: this.session.index, total: Math.max(1, this.session.items.length), type: ProgressType.Linear })
         .color($r('app.color.success')).backgroundColor($r('app.color.soft_surface')).style({ strokeWidth: 3 })
-        .padding({ left: 26, right: 26 })
+        .padding({ left: 26, right: 26 }).constraintSize({ maxWidth: this.splitStudy() ? 1200 : '100%' })
       if (this.session.mode === 'quick') {
         Text(`3 分钟速学 · 还有 ${Math.floor(this.quickRemaining / 60)}:${(this.quickRemaining % 60).toString().padStart(2, '0')}`)
           .fontSize(13).fontColor($r('app.color.text_secondary')).margin({ top: 10 })
       }
-      Scroll() {
-        Row() {
-          Column({ space: 24 }) {
-            Text(this.session.items[this.session.index]?.type === 'review' ? '再次见面' : '认识一个新词')
-              .fontSize(13).letterSpacing(2).fontColor($r('app.color.text_secondary'))
-            Text(this.microSpellingActive() && !this.answerVisible ? spellingHint(this.currentWord.word) : this.currentWord.word)
-              .fontSize(this.isWide() ? 52 : 40).fontWeight(FontWeight.Medium).fontFamily('serif')
-              .fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center).maxLines(2)
-              .gesture(LongPressGesture().onAction(() => { this.copyWord(); }))
-            Row({ space: 12 }) {
-              Text(this.currentWord.phonetic).fontSize(16).fontColor($r('app.color.text_secondary'))
-              Button('♪').width(48).height(48).fontSize(24).backgroundColor($r('app.color.soft_surface'))
-                .fontColor($r('app.color.text_primary')).accessibilityText('播放英文发音').onClick(() => { this.pronounce(this.currentWord.word); })
-            }
-            if (this.pronunciationMessage) {
-              Text(this.pronunciationMessage).fontSize(13).lineHeight(22)
-                .fontColor($r('app.color.text_secondary')).width('100%')
-            }
-            if (this.answerVisible) {
-              Column({ space: 20 }) {
-                if (this.spellingFeedback) { Text(this.spellingFeedback).fontSize(15).fontColor($r('app.color.success')) }
-                Text(this.currentWord.meaning).fontSize(22).fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.text_primary')).lineHeight(32).width('100%')
-                WordKnowledgeCard({ enrichment: this.enrichment, autoExpand: this.currentProgress.consecutiveFailures >= 2,
-                  onOpenWord: (id: number) => { this.openRelatedWord(id); } })
-                if (this.currentWord.example) {
-                Divider().color($r('app.color.divider'))
-                Text(this.currentWord.example).fontSize(18).fontColor($r('app.color.text_primary')).lineHeight(29).width('100%')
-                Text(this.currentWord.translation).fontSize(15).fontColor($r('app.color.text_secondary')).lineHeight(25).width('100%')
-                }
-              }.padding(26).width('100%').backgroundColor($r('app.color.surface')).borderRadius(26)
-                .opacity(this.answerOpacity).translate({ y: (1 - this.answerOpacity) * 8 })
-            } else {
-              if (this.microSpellingActive()) {
-                Text(this.currentWord.meaning).fontSize(20).lineHeight(31).fontColor($r('app.color.text_primary'))
-                TextInput({ text: this.spellingAnswer, placeholder: '中间字母，或完整单词' }).height(56).maxLength(30)
-                  .fontColor($r('app.color.text_primary')).backgroundColor($r('app.color.surface'))
-                  .onChange((value: string) => { this.spellingAnswer = value; })
-                  .onFocus(() => { this.spellingEditing = true; }).onBlur(() => { this.spellingEditing = false; })
-                  .onSubmit(() => { this.checkMicroSpelling(); })
-                Button('检查拼写').height(48).backgroundColor($r('app.color.soft_surface')).fontColor($r('app.color.text_primary'))
-                  .onClick(() => { this.checkMicroSpelling(); })
-              } else {
-                Text('先想一想，它的意思是什么？').fontSize(16).fontColor($r('app.color.text_secondary')).margin({ top: 36 })
-                WordExperiencePanel({ wordId: this.currentWord.id, compact: true })
-              }
-            }
-            if (this.currentProgress.lastResponseMs > 3500 || this.currentProgress.consecutiveFailures >= 2) {
-              Text('这个词值得慢慢巩固，可以借助搭配和辨析。').fontSize(12).lineHeight(22).fontColor($r('app.color.text_secondary'))
-            }
-          }.width('100%').padding({ left: 26, right: 26, top: this.viewportHeight < 480 ? 12 : 46, bottom: 24 })
-            .constraintSize({ maxWidth: 640 })
-        }.width('100%').justifyContent(FlexAlign.Center)
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
-      Column({ space: 14 }) {
-        if (this.undoAvailable) {
-          Button(`已判断 ${this.lastJudgedWord} · 撤销`).height(40).width('100%')
-            .backgroundColor($r('app.color.soft_surface')).fontColor($r('app.color.text_primary'))
-            .enabled(!this.busy).onClick(() => { this.undoJudgment(); })
-        }
-        if (this.answerVisible) {
-          Row({ space: 9 }) {
-            this.Judgment('不认识', '早点再见一次', ReviewResult.FORGET)
-            this.Judgment('模糊', '再巩固一下', ReviewResult.FUZZY)
-            this.Judgment('认识', '能回忆核心意思', ReviewResult.KNOW)
-          }.width('100%')
-        } else { this.Action({ label: '显示释义', action: () => { this.showAnswer(); }, primary: true }); }
-        if (this.viewportHeight >= 480) {
-          Text(this.isWide() ? '空格/Enter 释义 · 1/J 不认识 · 2/K 模糊 · 3/L 认识 · P/R 发音 · S 收藏 · Esc 返回' :
-            '忘记也没关系，我们会安排下次见面。').fontSize(12).fontColor($r('app.color.text_secondary'))
-        }
-      }.padding({ left: 24, right: 24, bottom: Math.max(16, this.windowState.bottomInset), top: this.viewportHeight < 480 ? 6 : 12 }).width('100%').constraintSize({ maxWidth: 640 })
+      if (this.splitStudy()) {
+        this.StudyColumns()
+      } else {
+        Scroll() {
+          Row() {
+            Column({ space: 24 }) {
+              this.StudyPrompt()
+              this.StudyRecall()
+            }.width('100%').padding({ left: 26, right: 26, top: this.viewportHeight < 480 ? 12 : 46, bottom: 24 })
+              .constraintSize({ maxWidth: 640 })
+          }.width('100%').justifyContent(FlexAlign.Center)
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+        this.StudyControls()
+      }
     }.width('100%').height('100%').backgroundColor($r('app.color.background'))
       .focusable(true).defaultFocus(true).onKeyEvent((event: KeyEvent): boolean => { return this.handleStudyKey(event); })
   }
@@ -1910,9 +1876,9 @@ struct Index {
     Scroll() {
       Row() {
         Column({ space: 24 }) {
-          if (this.undoAvailable) { this.Action({ label: `刚才的 ${this.lastJudgedWord} 点错了？撤销`, action: () => { this.undoJudgment(); }, primary: false }) }
+          if (this.undoAvailable) { PageAction({ busy: this.busy, label: `刚才的 ${this.lastJudgedWord} 点错了？撤销`, action: () => { this.undoJudgment(); }, primary: false }) }
           Text('✦').fontSize(60).fontColor($r('app.color.success')).margin({ top: 40 })
-          Text('这一轮完成了，可以安心收起手机。').fontSize(27).fontWeight(FontWeight.Bold)
+          Text(this.usesLargeWordList() ? '这一轮完成了，休息一下吧。' : '这一轮完成了，可以安心收起手机。').fontSize(27).fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center)
           Text(`学习新词 ${this.completedCount('new')} 个 · 复习 ${this.completedCount('review')} 次\n每次判断，都在安排下一次更好的相遇。`)
             .fontSize(15).lineHeight(25).textAlign(TextAlign.Center).fontColor($r('app.color.text_secondary'))
@@ -1925,61 +1891,69 @@ struct Index {
               }.width('100%')
             }, (item: StudyItem) => `${item.word.id}`)
           }.padding(24).width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
-          this.Action({ label: '回到首页', action: () => { this.leaveSummary(); }, primary: true })
+          PageAction({ busy: this.busy, label: '回到首页', action: () => { this.leaveSummary(); }, primary: true })
           if (this.recommendation.mode) {
             Text(this.recommendation.reason).fontSize(14).lineHeight(24).fontColor($r('app.color.text_secondary'))
-            this.Action({ label: `可选 · ${this.recommendation.title}`, action: () => { this.openRecommendedPractice(); }, primary: false })
+            PageAction({ busy: this.busy, label: `可选 · ${this.recommendation.title}`, action: () => { this.openRecommendedPractice(); }, primary: false })
           } else {
-            this.Action({ label: '可选 · 读一篇短文', action: () => { this.pathStack.pushPathByName('Articles', ''); }, primary: false })
+            PageAction({ busy: this.busy, label: '可选 · 读一篇短文', action: () => { this.pathStack.pushPathByName('Articles', ''); }, primary: false })
           }
         }.padding(26).width('100%').constraintSize({ maxWidth: 620 })
       }.width('100%').justifyContent(FlexAlign.Center)
     }.width('100%').height('100%').scrollBar(BarState.Off).backgroundColor($r('app.color.background'))
+      .contentStartOffset(this.windowState.titleButtonInset > 0 ? INTEGRATED_TITLE_HEIGHT : 0)
+  }
+
+  @Builder
+  WordSearchField() {
+    TextInput({ text: this.searchText, placeholder: '输入英文单词或中文释义' })
+      .height(this.useWorkspace() ? 44 : 52).fontSize(16).enterKeyType(EnterKeyType.Search)
+      .backgroundColor($r('app.color.surface')).fontColor($r('app.color.text_primary')).borderRadius(18)
+      .onChange((value: string) => { this.scheduleSearch(value); })
+      .onSubmit(() => { this.search(); })
   }
 
   @Builder
   WordListHeader() {
-        Column({ space: 10 }) {
-          TextInput({ text: this.searchText, placeholder: '输入英文单词或中文释义' }).height(52).fontSize(16)
-            .backgroundColor($r('app.color.surface')).fontColor($r('app.color.text_primary')).borderRadius(18)
-            .onChange((value: string) => { this.scheduleSearch(value); })
-          if (this.listBookId.startsWith('custom')) {
-            Row({ space: 8 }) {
-              TextInput({ text: this.renameText, placeholder: '自定义词书名称' }).height(44).layoutWeight(1)
-                .backgroundColor($r('app.color.surface')).fontColor($r('app.color.text_primary'))
-                .onChange((value: string) => { this.renameText = value; })
-              Button('改名').height(44).backgroundColor($r('app.color.brand_ink')).fontColor($r('app.color.inverse_text'))
-                .enabled(!this.busy).onClick(() => { this.renameBook(); })
-            }.width('100%')
-          }
-          if (this.listBookId) {
-            Row({ space: 8 }) {
-              this.Chip({ label: '导出 JSON', selected: false, action: () => { this.exportBook('json'); } })
-              this.Chip({ label: '导出 CSV', selected: false, action: () => { this.exportBook('csv'); } })
-              this.Chip({ label: '导出 TXT', selected: false, action: () => { this.exportBook('txt'); } })
-            }.width('100%')
-          }
-          if (this.loadingWords) {
-            Text('正在查找…').fontSize(14).fontColor($r('app.color.text_secondary')).padding(20)
-          }
-          if (!this.loadingWords) {
-            Text(`${this.words.length} 个结果 · 右侧字母可快速跳转`).fontSize(13)
-              .fontColor($r('app.color.text_secondary')).padding({ bottom: 12 }).width('100%')
-          }
+    Column({ space: 10 }) {
+      if (!this.useWorkspace()) { this.WordSearchField() }
+      if (this.listBookId.startsWith('custom')) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.renameText, placeholder: '自定义词书名称' }).height(44).layoutWeight(1)
+            .backgroundColor($r('app.color.surface')).fontColor($r('app.color.text_primary'))
+            .onChange((value: string) => { this.renameText = value; })
+          Button('改名').height(44).backgroundColor($r('app.color.brand_ink')).fontColor($r('app.color.inverse_text'))
+            .enabled(!this.busy).onClick(() => { this.renameBook(); })
         }.width('100%')
+      }
+      if (this.listBookId) {
+        Row({ space: 8 }) {
+          ChoiceChip({ label: '导出 JSON', selected: false, action: () => { this.exportBook('json'); } })
+          ChoiceChip({ label: '导出 CSV', selected: false, action: () => { this.exportBook('csv'); } })
+          ChoiceChip({ label: '导出 TXT', selected: false, action: () => { this.exportBook('txt'); } })
+        }.width('100%')
+      }
+      if (this.loadingWords) {
+        Text('正在查找…').fontSize(14).fontColor($r('app.color.text_secondary')).padding(20)
+      }
+      if (!this.loadingWords) {
+        Text(`${this.words.length} 个结果 · 右侧字母可快速跳转`).fontSize(13)
+          .fontColor($r('app.color.text_secondary')).padding({ bottom: 12 }).width('100%')
+      }
+    }.width('100%')
   }
 
   @Builder
   WordListPage() {
     Row() {
       AlphabetWordList({ words: this.words, columns: this.wordListColumns(), loading: this.loadingWords,
-        contentStartOffset: 66, contentEndOffset: bottomContentOffset(this.getUIContext()),
+        contentStartOffset: this.useWorkspace() ? 0 : 66, contentEndOffset: bottomContentOffset(this.getUIContext()),
         header: () => { this.WordListHeader(); },
         onOpenWord: (id: number) => { this.openWord(id, this.listBookId); } })
         .constraintSize({ maxWidth: this.usesLargeWordList() ? PAGE_MAX_WIDTH : 1040 })
         .onAreaChange((_old: Area, area: Area) => { this.wordListWidth = Number(area.width); })
     }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-      .padding({ left: 24, right: 16 }).backgroundColor($r('app.color.background'))
+      .padding({ left: 24, right: 16, top: this.useWorkspace() ? 66 : 0 }).backgroundColor($r('app.color.background'))
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
@@ -1990,9 +1964,9 @@ struct Index {
       WordKnowledgeCard({ enrichment: this.enrichment, autoExpand: this.currentProgress.consecutiveFailures >= 2,
         onOpenWord: (id: number) => { this.openRelatedWord(id); } })
       if (this.currentWord.example) {
-      Divider().color($r('app.color.divider'))
-      Text(this.currentWord.example).fontSize(18).fontColor($r('app.color.text_primary')).lineHeight(28).width('100%')
-      Text(this.currentWord.translation).fontSize(15).fontColor($r('app.color.text_secondary')).lineHeight(25).width('100%')
+        Divider().color($r('app.color.divider'))
+        Text(this.currentWord.example).fontSize(18).fontColor($r('app.color.text_primary')).lineHeight(28).width('100%')
+        Text(this.currentWord.translation).fontSize(15).fontColor($r('app.color.text_secondary')).lineHeight(25).width('100%')
       }
     }.padding(24).width('100%').backgroundColor($r('app.color.surface')).borderRadius(24)
   }
@@ -2031,53 +2005,85 @@ struct Index {
   }
 
   @Builder
+  WordHeading() {
+    Row() {
+      Text(this.currentWord.word).fontSize(this.isWide() ? 46 : 35).fontFamily('serif').fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary')).layoutWeight(1).maxLines(2)
+        .gesture(LongPressGesture().onAction(() => { this.copyWord(); }))
+      Button('♪').height(48).width(48).fontSize(23).backgroundColor($r('app.color.surface'))
+        .fontColor($r('app.color.text_primary')).accessibilityText('播放发音').onClick(() => { this.pronounce(this.currentWord.word); })
+    }.width('100%')
+    Text(this.currentWord.phonetic).fontSize(16).fontColor($r('app.color.text_secondary')).width('100%')
+    if (this.pronunciationMessage) {
+      Text(this.pronunciationMessage).fontSize(13).lineHeight(22)
+        .fontColor($r('app.color.text_secondary')).width('100%')
+    }
+  }
+
+  @Builder
+  MeaningAndActions() {
+    this.WordMeaningCard()
+    Row({ space: 10 }) {
+      ChoiceChip({ label: this.currentProgress.favorite ? '★ 已收藏' : '☆ 收藏', selected: this.currentProgress.favorite, action: () => { this.toggleFavorite(); } })
+      ChoiceChip({ label: this.currentProgress.isNewWord ? '已加入生词本' : '+ 生词本', selected: this.currentProgress.isNewWord, action: () => { this.toggleNewWord(); } })
+      ChoiceChip({ label: '沉淀到知萤', selected: false, action: () => { this.shareCurrentWordToLexiNote(); } })
+    }.width('100%')
+  }
+
+  @Builder
+  DetailPractice() {
+    WordExperiencePanel({ wordId: this.currentWord.id, onSource: (id: number, key: string) => { this.openReading(id, key); } })
+  }
+
+  @Builder
+  DetailRecording() {
+    ReadAlongPanel({ word: this.currentWord.word, visible: this.detailVisible })
+    if (this.detailBookId.startsWith('custom')) {
+      PageAction({ busy: this.busy, label: '编辑这个单词', action: () => { this.editWord(this.currentWord); }, primary: false })
+    }
+  }
+
+  @Builder
   WordDetailPage() {
     Column() {
       Scroll() {
         Column({ space: 22 }) {
-          Row() {
-            Text(this.currentWord.word).fontSize(this.isWide() ? 46 : 35).fontFamily('serif').fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_primary')).layoutWeight(1).maxLines(2)
-              .gesture(LongPressGesture().onAction(() => { this.copyWord(); }))
-            Button('♪').height(48).width(48).fontSize(23).backgroundColor($r('app.color.surface'))
-              .fontColor($r('app.color.text_primary')).accessibilityText('播放发音').onClick(() => { this.pronounce(this.currentWord.word); })
-          }.width('100%')
-          Text(this.currentWord.phonetic).fontSize(16).fontColor($r('app.color.text_secondary')).width('100%')
-          if (this.pronunciationMessage) {
-            Text(this.pronunciationMessage).fontSize(13).lineHeight(22)
-              .fontColor($r('app.color.text_secondary')).width('100%')
-          }
-          WordExperiencePanel({ wordId: this.currentWord.id, onSource: (id: number, key: string) => { this.openReading(id, key); } })
-          ReadAlongPanel({ word: this.currentWord.word, visible: this.detailVisible })
-          if (this.detailBookId.startsWith('custom')) {
-            this.Action({ label: '编辑这个单词', action: () => { this.editWord(this.currentWord); }, primary: false })
-          }
-          if (this.isWide()) {
-            Row({ space: 24 }) {
+          if (this.usesLargeWordList()) {
+            // Keep recording and note editors mounted when a free window crosses the breakpoint.
+            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Start,
+              space: { cross: LengthMetrics.vp(22) } }) {
               Column({ space: 22 }) {
-                this.WordMeaningCard()
-                Row({ space: 10 }) {
-                  this.Chip({ label: this.currentProgress.favorite ? '★ 已收藏' : '☆ 收藏', selected: this.currentProgress.favorite, action: () => { this.toggleFavorite(); } })
-                  this.Chip({ label: this.currentProgress.isNewWord ? '已加入生词本' : '+ 生词本', selected: this.currentProgress.isNewWord, action: () => { this.toggleNewWord(); } })
-                  this.Chip({ label: '沉淀到知萤', selected: false, action: () => { this.shareCurrentWordToLexiNote(); } })
-                }.width('100%')
-              }.layoutWeight(1.15).alignItems(HorizontalAlign.Start)
+                this.WordHeading()
+                this.MeaningAndActions()
+                this.DetailRecording()
+              }.width(this.isWide() ? 'calc(54% - 12vp)' : '100%').alignItems(HorizontalAlign.Start)
               Column({ space: 22 }) {
                 this.WordStrengthCard()
                 this.WordHistoryCard()
-              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            }.width('100%').alignItems(VerticalAlign.Top)
-          } else {
-            this.WordMeaningCard()
-            Row({ space: 10 }) {
-              this.Chip({ label: this.currentProgress.favorite ? '★ 已收藏' : '☆ 收藏', selected: this.currentProgress.favorite, action: () => { this.toggleFavorite(); } })
-              this.Chip({ label: this.currentProgress.isNewWord ? '已加入生词本' : '+ 生词本', selected: this.currentProgress.isNewWord, action: () => { this.toggleNewWord(); } })
-              this.Chip({ label: '沉淀到知萤', selected: false, action: () => { this.shareCurrentWordToLexiNote(); } })
+                this.DetailPractice()
+              }.width(this.isWide() ? 'calc(46% - 12vp)' : '100%').alignItems(HorizontalAlign.Start)
             }.width('100%')
-            this.WordStrengthCard()
-            this.WordHistoryCard()
+          } else {
+            this.WordHeading()
+            this.DetailPractice()
+            this.DetailRecording()
+            if (this.isWide()) {
+              Row({ space: 24 }) {
+                Column({ space: 22 }) {
+                  this.MeaningAndActions()
+                }.layoutWeight(1.15).alignItems(HorizontalAlign.Start)
+                Column({ space: 22 }) {
+                  this.WordStrengthCard()
+                  this.WordHistoryCard()
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }.width('100%').alignItems(VerticalAlign.Top)
+            } else {
+              this.MeaningAndActions()
+              this.WordStrengthCard()
+              this.WordHistoryCard()
+            }
           }
-        }.padding(24).width('100%').constraintSize({ maxWidth: this.isWide() ? 1040 : 680 })
+        }.padding(24).width('100%').constraintSize({ maxWidth: this.isWide() ? (this.useWorkspace() ? 1200 : 1040) : 680 })
       }.layoutWeight(1).width('100%').contentStartOffset(56)
         .align(this.isMedium() ? Alignment.Top : Alignment.Center).scrollBar(BarState.Off)
     }.height('100%').width('100%').backgroundColor($r('app.color.background'))
@@ -2089,7 +2095,7 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 22 }) {
-            this.PageHeading({ title: '在你喜欢的时间，轻轻提醒。', subtitle: `当天新学单词不足 ${this.snapshot.settings.dailyNewTarget} 个时，在你指定的时间提醒。提醒默认关闭。` })
+            PageHeading({ compact: this.compactMainPage(), title: '在你喜欢的时间，轻轻提醒。', subtitle: `当天新学单词不足 ${this.snapshot.settings.dailyNewTarget} 个时，在你指定的时间提醒。提醒默认关闭。` })
           Row({ space: 14 }) {
             TextInput({ text: this.reminderHour, placeholder: '21' }).type(InputType.Number).layoutWeight(1)
               .fontSize(28).height(70).textAlign(TextAlign.Center).backgroundColor($r('app.color.surface'))
@@ -2099,8 +2105,8 @@ struct Index {
               .fontSize(28).height(70).textAlign(TextAlign.Center).backgroundColor($r('app.color.surface'))
               .fontColor($r('app.color.text_primary')).onChange((value: string) => { this.reminderMinute = value; })
           }.width('100%')
-          this.Action({ label: '开启 / 更新每日提醒', action: () => { this.saveReminder(true); }, primary: true })
-          this.Action({ label: '关闭学习提醒', action: () => { this.saveReminder(false); }, primary: false })
+          PageAction({ busy: this.busy, label: '开启 / 更新每日提醒', action: () => { this.saveReminder(true); }, primary: true })
+          PageAction({ busy: this.busy, label: '关闭学习提醒', action: () => { this.saveReminder(false); }, primary: false })
           if (this.reminderStatusText) {
             Text(this.reminderStatusText).fontSize(13).lineHeight(22).fontColor($r('app.color.text_secondary')).width('100%')
           }
@@ -2122,15 +2128,15 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 18 }) {
-            this.PageHeading({ title: '把遇见的单词，留在这里。', subtitle: '读取 DOCX、TXT、JSON 或 CSV，确认内容后再导入。' })
-          this.Action({ label: '选择词库文件', action: () => { this.importFile(); }, primary: true })
+            PageHeading({ compact: this.compactMainPage(), title: '把遇见的单词，留在这里。', subtitle: '读取 DOCX、TXT、JSON 或 CSV，确认内容后再导入。' })
+          PageAction({ busy: this.busy, label: '选择词库文件', action: () => { this.importFile(); }, primary: true })
           Text('也可以直接粘贴').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).width('100%')
           TextInput({ text: this.importName, placeholder: '词书名称' }).height(48).backgroundColor($r('app.color.surface'))
             .fontColor($r('app.color.text_primary')).onChange((value: string) => { this.importName = value; })
           TextArea({ text: this.importText, placeholder: 'word,phonetic,meaning,example,translation\nshine,/ʃaɪn/,v. 发光,Stars shine.,星星发光。' })
             .fontSize(14).height(230).backgroundColor($r('app.color.surface')).fontColor($r('app.color.text_primary'))
             .onChange((value: string) => { this.importText = value; })
-          this.Action({ label: '导入粘贴内容', action: () => { this.importPasted(); }, primary: false })
+          PageAction({ busy: this.busy, label: '导入粘贴内容', action: () => { this.importPasted(); }, primary: false })
           Text('DOCX / TXT 支持一行一词、单词加中文释义，或五列表格。只有单词时，会匹配本地词典；没找到的可以在预览中补充。\nJSON / CSV 支持 word、meaning，以及 phonetic、example、translation。请导入有使用权的内容。')
             .fontSize(13).fontColor($r('app.color.text_secondary')).lineHeight(23).width('100%')
           }.padding(24).width('100%').constraintSize({ maxWidth: 680 })
@@ -2167,7 +2173,7 @@ struct Index {
               .fontColor($r('app.color.text_secondary')).lineHeight(22).padding(12)
           }
         }.layoutWeight(1).width('100%').padding({ left: 24, right: 24 }).scrollBar(BarState.Off)
-        Column() { this.Action({ label: `导入 ${this.pendingWords.length} 个词`, action: () => { this.confirmImport(); }, primary: true }); }
+        Column() { PageAction({ busy: this.busy, label: `导入 ${this.pendingWords.length} 个词`, action: () => { this.confirmImport(); }, primary: true }); }
           .width('100%').padding({ left: 24, right: 24, top: 8, bottom: 20 })
       }.padding({ top: 56 }).height('100%').width('100%').constraintSize({ maxWidth: 760 })
     }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.background'))
@@ -2198,7 +2204,7 @@ struct Index {
           TextArea({ text: this.editTranslation, placeholder: '例句译文' }).height(95)
             .fontColor($r('app.color.text_primary')).backgroundColor($r('app.color.surface'))
             .onChange((value: string) => { this.editTranslation = value; })
-          this.Action({ label: '保存内容', action: () => { this.saveEditedWord(); }, primary: true })
+          PageAction({ busy: this.busy, label: '保存内容', action: () => { this.saveEditedWord(); }, primary: true })
           }.padding(24).width('100%').constraintSize({ maxWidth: 680 })
         }.width('100%').justifyContent(FlexAlign.Center)
       }.layoutWeight(1).width('100%').contentStartOffset(56)
@@ -2212,7 +2218,7 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 22 }) {
-            this.PageHeading({ title: '在这台设备，接着学。', subtitle: '确认以下备份后，将替换本机的学习数据。' })
+            PageHeading({ compact: this.compactMainPage(), title: '在这台设备，接着学。', subtitle: '确认以下备份后，将替换本机的学习数据。' })
             Column({ space: 12 }) {
               Text('备份时间：' + this.backupDate).fontSize(15).fontColor($r('app.color.text_secondary'))
               Text(`${this.backupLearned} 个已学单词 · ${this.backupBooks} 本自定义词书`).fontSize(21)
@@ -2230,9 +2236,9 @@ struct Index {
             if (this.restoreFeedback) {
               Text(this.restoreFeedback).fontSize(14).lineHeight(24).fontColor($r('app.color.text_secondary')).width('100%')
             }
-            this.Action({ label: '先导出本机备份', action: () => { this.exportData(); }, primary: false })
-            this.Action({ label: '确认覆盖并恢复', action: () => { this.confirmRestore(); }, primary: true })
-            this.Action({ label: '取消', action: () => { this.leaveRoute('RestoreBackup'); }, primary: false })
+            PageAction({ busy: this.busy, label: '先导出本机备份', action: () => { this.exportData(); }, primary: false })
+            PageAction({ busy: this.busy, label: '确认覆盖并恢复', action: () => { this.confirmRestore(); }, primary: true })
+            PageAction({ busy: this.busy, label: '取消', action: () => { this.leaveRoute('RestoreBackup'); }, primary: false })
           }.padding(26).width('100%').constraintSize({ maxWidth: 680 })
         }.width('100%').justifyContent(FlexAlign.Center)
       }.layoutWeight(1).width('100%').contentStartOffset(56).contentEndOffset(24)
@@ -2246,7 +2252,7 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 24 }) {
-          this.PageHeading({ title: '你的记忆，留在你的设备。', subtitle: '本版本无需账号，学习和英语朗读均可离线使用。' })
+          PageHeading({ compact: this.compactMainPage(), title: '你的记忆，留在你的设备。', subtitle: '本版本无需账号，学习和英语朗读均可离线使用。' })
           Text('单词、学习进度和回忆记录保存在应用本机数据库；目标、外观等偏好保存在本机数据库。应用不包含广告、行为追踪或云端 AI 请求。')
             .fontSize(16).lineHeight(29).fontColor($r('app.color.text_primary')).width('100%')
           Text('文件选择仅在你主动导入或导出时打开。提醒权限仅在主动开启提醒时申请。朗读通过华为 Core Speech Kit 使用设备上的离线音色；未安装时，由你主动下载语音包，下载需要联网。语音包准备完成后，英语单词和中文释义在本机离线合成。')
@@ -2255,8 +2261,8 @@ struct Index {
             .fontSize(14).lineHeight(26).fontColor($r('app.color.text_secondary')).width('100%')
           Text('卸载应用可能删除本机记录。更换设备前，在「我的」导出学习数据，将 JSON 文件传到另一台设备，再选择「从备份恢复进度」。恢复前会展示备份信息，确认后覆盖该设备的学习数据；无需账号或云端同步。')
             .fontSize(14).lineHeight(26).fontColor($r('app.color.text_secondary')).width('100%')
-          this.Action({ label: '导出我的学习数据', action: () => { this.exportData(); }, primary: false })
-          this.Action({ label: '从备份恢复进度', action: () => { this.selectBackup(); }, primary: false })
+          PageAction({ busy: this.busy, label: '导出我的学习数据', action: () => { this.exportData(); }, primary: false })
+          PageAction({ busy: this.busy, label: '从备份恢复进度', action: () => { this.selectBackup(); }, primary: false })
           }.padding(26).width('100%').constraintSize({ maxWidth: 680 })
         }.width('100%').justifyContent(FlexAlign.Center)
       }.layoutWeight(1).width('100%').contentStartOffset(56)
@@ -2265,11 +2271,27 @@ struct Index {
   }
 
   @Builder
+  LearningToolContent($$: LearningToolOptions) {
+    if ($$.name === 'PracticeLibrary') {
+      this.PracticeLibraryPage()
+    } else if ($$.name === 'Sentences') {
+      SentenceCollectionPage({ onWord: (id: number) => { this.openWord(id); },
+        onSource: (id: number, key: string) => { this.openReading(id, key); },
+        onRecall: (ids: string[]) => { this.openSentenceRecall(ids); } })
+    } else if ($$.name === 'Mistakes') {
+      MistakeBookPage({ visible: $$.embedded ? this.primaryVisible : this.mistakesVisible,
+        onOpenWord: (id: number) => { this.openWord(id); }, onPractice: () => { this.beginStudy('mistake'); } })
+    } else if ($$.name === 'Articles') {
+      ArticleLibraryPage({ visible: $$.embedded ? this.primaryVisible : this.articlesVisible,
+        onOpenArticle: (id: number) => { this.openReading(id); } })
+    }
+  }
+
+  @Builder
   RouteBuilder(name: string) {
     NavDestination() {
       if (name === 'Learn') { this.LearnPage(); }
-      else if (name === 'PracticeLibrary') { this.PracticeLibraryPage(); }
-      else if (name === 'Sentences') { SentenceCollectionPage({ onWord: (id: number) => { this.openWord(id); }, onSource: (id: number, key: string) => { this.openReading(id, key); }, onRecall: (ids: string[]) => { this.openSentenceRecall(ids); } }) }
+      else if (this.isLearningTool(name)) { this.LearningToolContent({ name: name, embedded: false }); }
       else if (name === 'SentenceRecall') { SentenceRecallPage({ sentenceIds: this.recallIds, visible: this.recallVisible,
         onSource: (id: number, key: string) => { this.openReading(id, key); },
         onDone: () => { this.pathStack.pop(); this.refreshExperience(); } }) }
@@ -2284,8 +2306,6 @@ struct Index {
       else if (name === 'EditWord') { this.EditWordPage(); }
       else if (name === 'Spelling' || name === 'Dictation') { SpellingChallengePage({ preferredIds: this.preferredIds, initialMode: name === 'Dictation' ? 'dictation' : 'spelling' }) }
       else if (name === 'Cloze') { ClozeChallengePage({ preferredIds: this.preferredIds, onLearn: () => { this.pathStack.pop(); this.beginStudy('today'); }, onLearnedWords: () => { this.returnToLearnedWords(); } }) }
-      else if (name === 'Mistakes') { MistakeBookPage({ visible: this.mistakesVisible, onOpenWord: (id: number) => { this.openWord(id); }, onPractice: () => { this.beginStudy('mistake'); } }) }
-      else if (name === 'Articles') { ArticleLibraryPage({ onOpenArticle: (id: number) => { this.openReading(id); } }) }
       else if (name === 'Article') { ArticlePage({ articleId: this.articleId, sourceKey: this.articleSourceKey,
         onOpenMemories: () => { this.pathStack.pushPathByName('Sentences', ''); } }) }
       else if (name === 'AudioFlow') { AudioFlowPage({ words: this.activityWords, onBack: () => { this.pathStack.pop(); } }) }
@@ -2306,6 +2326,7 @@ struct Index {
       }
       else if (name === 'LearnedWords') {
         LearnedWordsPage({
+          visible: this.learnedVisible,
           onOpenWord: (id: number, bookId: string) => { this.openWord(id, bookId); },
           onChallenge: () => { this.pathStack.pushPathByName('MeaningChallenge', ''); }
         })
@@ -2317,12 +2338,14 @@ struct Index {
         scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR }
       })
       .backgroundColor($r('app.color.background'))
-      .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
+      .systemTransition(this.routeTransition(name))
       .onShown(() => {
         if (name === 'SentenceRecall') { this.recallVisible = true; }
         if (name === 'Summary' || name === 'PracticeLibrary') { this.refreshExperience(); }
         if (name === 'WordDetail') { this.detailVisible = true; }
         if (name === 'Mistakes') { this.mistakesVisible = true; }
+        if (name === 'Articles') { this.articlesVisible = true; }
+        if (name === 'LearnedWords') { this.learnedVisible = true; }
         if (name === 'Reminders') { this.refreshReminderStatus(); }
         if (name === 'TodayPlan') { this.refresh().catch(() => {}); }
       })
@@ -2331,6 +2354,8 @@ struct Index {
         if (['MeaningChallenge', 'Spelling', 'Dictation', 'Cloze', 'Article', 'SentenceRecall', 'Sentences'].indexOf(name) >= 0) { this.refreshExperience(); }
         if (name === 'WordDetail') { this.detailVisible = false; }
         if (name === 'Mistakes') { this.mistakesVisible = false; }
+        if (name === 'Articles') { this.articlesVisible = false; }
+        if (name === 'LearnedWords') { this.learnedVisible = false; }
         if (name === 'Learn' && this.pathStack.getAllPathName().slice(-1)[0] !== 'Summary') { this.invalidateUndo(); }
         if (name === 'Learn' || name === 'WordDetail') { this.pronunciation.cancel(); }
       })
@@ -2360,49 +2385,63 @@ struct Index {
     }
   }
 
-  primaryTitleIndex(index: number): number {
-    return this.useTopNavigation() ? this.tab : index;
-  }
-
   @Builder
-  SharedPrimaryTitleBar() {
-    if (this.useTopNavigation()) { this.PrimaryTitleBar(0); }
+  WorkspaceTitle(index: number) {
+    Row({ space: 14 }) {
+      if (this.workspaceTool && this.tab === index) {
+        Text(this.workspaceTool === 'Articles' ? '文章阅读' : this.routeTitle(this.workspaceTool)).fontSize(25)
+          .fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary')).maxLines(1).layoutWeight(1)
+      } else {
+        Column({ space: 4 }) {
+          Text(['今日学习', '我的词库', '学习统计', '我的设置'][index]).fontSize(25)
+            .fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary')).maxLines(1)
+          Text([this.snapshot.plan.date, '共 ' + this.snapshot.books.length + ' 本词书',
+            '本周新掌握 ' + this.snapshot.stats.weekMastered + ' 词', '学习偏好与数据管理'][index])
+            .fontSize(13).fontColor($r('app.color.text_secondary')).maxLines(1)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }
+      Row() {
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(19).fontColor([$r('app.color.text_secondary')])
+        }.width(44).height(44).padding(0).accessibilityText('搜索词典')
+          .onClick(() => { this.workspaceAction('Search'); })
+        TextInput({ text: this.workspaceQuery, placeholder: '查单词或中文释义' })
+          .fontSize(15).layoutWeight(1).height(44).backgroundColor(Color.Transparent)
+          .padding({ left: 0, right: 12 }).fontColor($r('app.color.text_primary'))
+          .placeholderColor($r('app.color.text_secondary')).enterKeyType(EnterKeyType.Search)
+          .onChange((value: string) => { this.workspaceQuery = value; })
+          .onSubmit(() => { this.workspaceAction('Search'); })
+      }.width(this.workspaceSearchWidth(index)).height(44)
+        .backgroundColor($r('app.color.surface')).borderRadius(22)
+      if (!this.workspaceTool || this.tab !== index) {
+        Button(['3 分钟速学', '＋ 导入词书', '导出学习数据', '切换深浅色'][index])
+          .height(44).fontSize(15).backgroundColor($r('app.color.brand_ink')).fontColor($r('app.color.inverse_text'))
+          .enabled(!this.busy).hoverEffect(HoverEffect.Highlight).onClick(() => { this.titleAction(index); })
+      }
+    }.width('100%').height('100%').padding({ left: this.mainTitlePadding(), right: this.titleRightPadding(this.mainTitlePadding()) })
   }
 
   @Builder
   PrimaryTitleBar(index: number) {
     Row({ space: 12 }) {
-      if (this.useTopNavigation()) {
-        PrimaryNavigation({ selectedIndex: this.tab,
-          onSelect: (selected: number) => { this.primaryTabsController.changeIndex(selected); } })
-          .layoutWeight(1)
-      } else {
-        Text(this.titleCollapsed[index] ? ['今日学习', '词库', '学习统计', '我的设置'][index] : 'LexiGlow')
-          .fontSize(this.titleCollapsed[index] ? 18 : 24).fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary')).layoutWeight(1).maxLines(1)
-      }
+      Text(this.titleCollapsed[index] ? ['今日学习', '词库', '学习统计', '我的设置'][index] : 'LexiGlow')
+        .fontSize(this.titleCollapsed[index] ? 18 : 24).fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary')).layoutWeight(1).maxLines(1)
       Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-        if (this.primaryTitleIndex(index) === 0) {
+        if (index === 0) {
           SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(22).fontColor([$r('app.color.brand_ink')])
         } else {
-          Text(this.primaryTitleIndex(index) === 1 ? '+' : this.primaryTitleIndex(index) === 2 ? '↗' : '◐')
+          Text(index === 1 ? '+' : index === 2 ? '↗' : '◐')
             .fontSize(24).fontColor($r('app.color.brand_ink'))
         }
-      }.width(40).height(40).padding(0).systemMaterial(this.titleButtonMaterial)
-        .accessibilityText(this.primaryTitleIndex(index) === 1 ? '导入自定义词书' :
-          this.primaryTitleIndex(index) === 2 ? '导出学习数据' :
-            this.primaryTitleIndex(index) === 3 ? '切换深浅色' : '搜索单词')
-        .onClick(() => {
-          if (this.primaryTitleIndex(index) === 1) { this.pathStack.pushPathByName('Import', ''); }
-          else if (this.primaryTitleIndex(index) === 2) { this.exportData(); }
-          else if (this.primaryTitleIndex(index) === 3) {
-            this.changeTheme(this.context().config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ? 'light' : 'dark');
-          }
-          else { this.openList('搜索词典', '', 'all'); }
-        })
-    }.width('100%').height('100%').padding({ left: this.mainTitlePadding(), right: this.mainTitlePadding() })
+      }.width(40).height(40).padding(0).systemMaterial(this.immersiveSupported ? this.titleButtonMaterial : undefined)
+        .accessibilityText(index === 1 ? '导入自定义词书' :
+          index === 2 ? '导出学习数据' :
+            index === 3 ? '切换深浅色' : '搜索单词')
+        .onClick(() => { this.titleAction(index); })
+    }.width('100%').height('100%').padding({ left: this.mainTitlePadding(), right: this.titleRightPadding(this.mainTitlePadding()) })
       .expandSafeArea([SafeAreaType.SYSTEM])
-      .id(`tab-title-${this.primaryTitleIndex(index)}`)
+      .id(`tab-title-${index}`)
   }
 
   routeTitle(name: string): string {
@@ -2435,7 +2474,18 @@ struct Index {
 
   @Builder
   RouteTitleBar(name: string) {
-    this.BackHeader({ title: this.routeTitle(name), action: () => { this.leaveRoute(name); } })
+    if (name === 'WordList' && this.useWorkspace()) {
+      Row() {
+        Column() {
+          this.BackHeader({ title: this.listTitle, action: () => { this.leaveRoute(name); } })
+        }.layoutWeight(1)
+        Column() { this.WordSearchField() }.width('46%').constraintSize({ maxWidth: 520 })
+      }.width('100%').height('100%').padding({ right: this.titleRightPadding(24) })
+    } else {
+      Row() {
+        this.BackHeader({ title: this.routeTitle(name), action: () => { this.leaveRoute(name); } })
+      }.width('100%').height('100%').padding({ right: this.windowState.titleButtonInset })
+    }
   }
 
   private leaveRoute(name: string): void {
@@ -2471,40 +2521,78 @@ struct Index {
   PrimaryTabScroll(index: number) {
     Scroll(this.tabScrollers[index]) {
       Column() {
-        if (index === 0) { this.Home(); }
-        else if (index === 1) { this.Books(); }
-        else if (index === 2) { this.StatisticsPage(); }
-        else { this.Profile(); }
+        if (index === 0) {
+          if (this.useWorkspace()) {
+            WorkspaceHome({ snapshot: this.snapshot, contentWidth: this.mainContentWidth(), busy: this.busy,
+              bookName: this.activeBookName(), actionLabel: this.todayActionLabel(), reading: this.readingPick,
+              recommendation: this.recommendation, recallCount: this.recallDueIds.length, experienceError: this.experienceError,
+              onAction: (action: string) => { this.workspaceAction(action); } })
+          } else { this.Home(); }
+        }
+        else if (index === 1) {
+          BooksPage({ snapshot: this.snapshot, busy: this.busy, compact: this.compactMainPage(),
+            workspace: this.useWorkspace(), twoColumns: this.useHomeColumns(), bookWidth: this.cardGridWidth(12, this.useWorkspace() ? 280 : 320, 3),
+            searchWidth: this.cardGridWidth(12, 300, 2),
+            onOpen: (route: string) => { this.openPrimaryRoute(route); },
+            onSelectBook: (id: string) => { this.setBook(id); },
+            onOpenList: (title: string, id: string, filter: string) => { this.openList(title, id, filter); } })
+        } else if (index === 2) {
+          StatisticsPage({ snapshot: this.snapshot, busy: this.busy, compact: this.compactMainPage(),
+            workspace: this.useWorkspace(), twoColumns: this.useDashboardColumns(),
+            onOpen: (route: string) => { this.openPrimaryRoute(route); } })
+        } else {
+          ProfilePage({ settings: this.snapshot.settings, busy: this.busy, compact: this.compactMainPage(),
+            workspace: this.useWorkspace(), twoColumns: this.useDashboardColumns(),
+            onOpen: (route: string) => { this.pathStack.pushPathByName(route, ''); },
+            onTarget: (target: number) => { this.saveTarget(target); },
+            onTheme: (theme: string) => { this.changeTheme(theme); },
+            onPronounce: (value: boolean) => { this.changeAutoPronounce(value); },
+            onSpelling: (value: boolean) => {
+              const settings = this.copySettings(); settings.spellingRecall = value; this.saveSettings(settings);
+            },
+            onHaptics: (value: boolean) => {
+              const settings = this.copySettings(); settings.hapticsEnabled = value; this.saveSettings(settings);
+            },
+            onExport: () => { this.exportData(); }, onRestore: () => { this.selectBackup(); } })
+        }
       }
         .padding({ left: this.mainPagePadding(), right: this.mainPagePadding(),
-          top: this.compactMainPage() ? 16 : 24, bottom: this.isWide() ? 32 : 116 }).width('100%')
+          top: this.useWorkspace() ? 12 : this.compactMainPage() ? 16 : 24, bottom: this.useWorkspace() || this.isWide() ? 32 : 116 }).width('100%')
         .constraintSize({ maxWidth: primaryPageMaxWidth(index) })
-    }.width('100%').height('100%').contentStartOffset(56)
+        .opacity(this.tabEntryOpacity[index])
+        .translate({ x: this.tabEntryOffsetX[index], y: this.tabEntryOffsetY[index] })
+    }.width('100%').height('100%').contentStartOffset(this.primaryTitleHeight())
+      .visibility(this.workspaceTool && this.tab === index ? Visibility.None : Visibility.Visible)
       .contentEndOffset(bottomContentOffset(this.getUIContext()))
       .align(this.isMedium() ? Alignment.Top : Alignment.Center)
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-      .scrollBar(BarState.Off)
-      .onDidScroll((_x: number, _y: number, _state: ScrollState) => { this.updateTitleCollapse(index); })
+      .scrollBar(this.useWorkspace() ? BarState.Auto : BarState.Off)
+      .onDidScroll((_x: number, _y: number, _state: ScrollState) => { if (!this.useWorkspace()) { this.updateTitleCollapse(index); } })
   }
 
   @Builder
   PrimaryTabContent(index: number) {
-    if (this.useTopNavigation()) {
-      // The shared native title stays outside Tabs while this Scroll drives its immersive effect.
+    Navigation() {
       this.PrimaryTabScroll(index)
-    } else {
-      Navigation() {
-        this.PrimaryTabScroll(index)
-      }.mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true)
-        .title({ builder: () => { this.PrimaryTitleBar(index); }, height: 56 }, {
-          barStyle: BarStyle.STACK,
-          scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR }
-        })
-        .width('100%').height('100%').backgroundColor($r('app.color.background'))
-        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    }
+      if (this.workspaceTool && this.tab === index) {
+        Column() {
+          this.LearningToolContent({ name: this.workspaceTool, embedded: true })
+        }.width('100%').height('100%')
+          .padding({ top: this.primaryTitleHeight() - 56, bottom: this.useWorkspace() ? 0 : 76 })
+      }
+    }.mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true)
+      .title({ builder: () => {
+        if (this.useWorkspace()) { this.WorkspaceTitle(index); }
+        else if (this.workspaceTool && this.tab === index) {
+          this.BackHeader({ title: this.routeTitle(this.workspaceTool), action: () => { this.closeWorkspaceTool(); } })
+        } else { this.PrimaryTitleBar(index); }
+      }, height: this.primaryTitleHeight() }, {
+        barStyle: BarStyle.STACK,
+        scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR }
+      })
+      .width('100%').height('100%').backgroundColor($r('app.color.background'))
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
-
 
   build() {
     Stack() {
@@ -2512,38 +2600,54 @@ struct Index {
         Column({ space: 22 }) {
           Text('词萤').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
           Text(this.error).fontSize(16).lineHeight(26).fontColor($r('app.color.text_secondary')).textAlign(TextAlign.Center)
-          this.Action({ label: '重试', action: () => { this.initialize(); }, primary: true })
+          PageAction({ busy: this.busy, label: '重试', action: () => { this.initialize(); }, primary: true })
         }.padding(36).width('100%').constraintSize({ maxWidth: 520 })
       } else if (!this.ready) {
         Column({ space: 18 }) {
           Image($r('app.media.ciying_icon')).width(88).height(88)
           Text('让单词一点一点亮起来').fontSize(18).fontColor($r('app.color.text_primary'))
           LoadingProgress().width(28).height(28).color($r('app.color.success'))
-        }
+        }.transition(this.loadingExitTransition())
       } else {
         Navigation(this.pathStack) {
           if (!this.snapshot.settings.onboarded) { this.Welcome(); }
           else {
-            ImmersiveDock({
-              selectedIndex: this.tab,
-              availableWidth: this.viewportWidth,
-              tabsController: this.primaryTabsController,
-              onSelect: (index: number) => { this.selectTab(index); },
-              homeContent: () => { this.PrimaryTabContent(0); },
-              booksContent: () => { this.PrimaryTabContent(1); },
-              statisticsContent: () => { this.PrimaryTabContent(2); },
-              profileContent: () => { this.PrimaryTabContent(3); }
-            }).width('100%').height('100%')
+            Row() {
+              if (this.useWorkspace()) {
+                PrimaryNavigation({ selectedIndex: this.tab, selectedTool: this.workspaceTool, titleHeight: this.primaryTitleHeight(),
+                  railWidth: primaryNavigationRailWidth(this.viewportWidth, deviceInfo.deviceType),
+                  bookName: this.viewportHeight >= 640 ? this.activeBookName() : '', streak: this.snapshot.stats.streak,
+                  reduceMotion: this.reduceMotion,
+                  onSelect: (index: number) => {
+                    this.switchWorkspaceTab(index);
+                  },
+                  onOpen: (action: string) => { this.workspaceAction(action); } })
+                  .onVisibleAreaChange([0], (visible: boolean) => { this.windowState.setWorkspaceVisible(visible); })
+                  .onDisAppear(() => { this.windowState.setWorkspaceVisible(false); })
+              }
+              ImmersiveDock({
+                selectedIndex: this.tab,
+                availableWidth: this.viewportWidth,
+                tabsController: this.primaryTabsController,
+                onWillSelect: (from: number, to: number) => { this.preparePrimaryTabEntry(from, to); },
+                onSelect: (index: number) => { this.selectTab(index); },
+                homeContent: () => { this.PrimaryTabContent(0); },
+                booksContent: () => { this.PrimaryTabContent(1); },
+                statisticsContent: () => { this.PrimaryTabContent(2); },
+                profileContent: () => { this.PrimaryTabContent(3); }
+              }).layoutWeight(1).height('100%')
+            }.width('100%').height('100%')
           }
-        }.mode(NavigationMode.Stack).hideTitleBar(!this.useTopNavigation() || !this.snapshot.settings.onboarded)
+        }.mode(NavigationMode.Stack).hideTitleBar(true)
+          .onNavBarStateChange((visible: boolean) => { this.primaryVisible = visible; })
           .hideBackButton(true).hideToolBar(true).navDestination(this.RouteBuilder)
-          .title({ builder: () => { this.SharedPrimaryTitleBar(); }, height: 56 }, {
-            barStyle: BarStyle.STACK,
-            scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR }
-          })
+          .configuration(this.api2601Supported ? { recyclePagesOnLowMemory: true } : {})
           .width('100%').height('100%').backgroundColor($r('app.color.background'))
-          .attributeModifier(this.useTopNavigation() ? this.immersivePrimaryNavigation : this.defaultPrimaryNavigation)
-          .onAppear(() => { this.dispatchInitialRoute(); })
+          .transition(this.stageEntryTransition())
+          .onAppear(() => {
+            this.dispatchInitialRoute();
+            if (this.pathStack.size() === 0) { this.preloadCommonRoutes(); }
+          })
       }
     }.width('100%').height('100%').background($r('app.color.background'))
       .onAreaChange((_old: Area, area: Area) => {

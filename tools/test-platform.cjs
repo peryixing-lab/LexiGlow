@@ -69,7 +69,8 @@ const kitMocks = {
         };
       },
       async createChecksum() { return { async crc32(crc, bytes) { return nativeZlib.crc32(new Uint8Array(bytes), crc); } }; }
-    }
+    },
+    deviceInfo: { apiAvailable: () => false }
   },
   '@kit.ArkTS': {
     util: {

@@ -38,9 +38,9 @@
 - 打开先弹登录墙、会员弹窗与开屏广告，真正记词前注意力已经被消耗一半；
 - 词库动辄联网拉取，地铁或弱网环境下连音标朗读都转圈卡死；
 - 各个词书之间独立算进度，同一个四级/六级/考研高频词重复背三遍，还缺乏贴合中文语境的释义回忆与整句短文复现；
-- 想把自己整理的 TXT / CSV / Excel / Word DOCX 词单倒进去，或者离线备份跨设备迁移学习记录，经常受限于闭源云服务。
+- 想把自己整理的 TXT / CSV / JSON / Word DOCX 词单倒进去，或者离线备份跨设备迁移学习记录，经常受限于闭源云服务。
 
-**`词萤（LexiGlow）`** 运行在 **HarmonyOS（API 26）** 之上，以**完全本地化与严格的 V1 间隔重复调度**为核心，结合 5 本内置 ECDICT 词书、独立 15,255 词头查询词典、离线 Core Speech Kit 朗读与 `2×2 / 2×4` 桌面卡片，让你每天只需几分钟稳步扩大词汇量。
+**`词萤（LexiGlow）`** 运行在 **HarmonyOS（API 26）** 之上，以**本地学习记录与按回忆用时调整的间隔重复调度**为核心，结合 5 本内置 ECDICT 词书、独立 15,255 词头查询词典、离线 Core Speech Kit 朗读与 `2×2 / 2×4` 桌面卡片，让你每天只需几分钟稳步扩大词汇量。
 
 ---
 
@@ -68,17 +68,20 @@
 | 雅思 · ECDICT 词书 | 5,040 |
 | 托福 · ECDICT 词书 | 6,974 |
 
-### 2. 严格间隔重复调度与动态每日计划
+### 2. 间隔重复调度与动态每日计划
 
-- **V1 间隔调度（产品方案第 13 节）**：采用**不认识 / 模糊 / 认识**三档自评判断，记忆状态按方案第 8.2 节累计强度划分（`0–24` 陌生、`25–49` 模糊、`50–74` 熟悉、`75–100` 掌握）；首次选「认识」增至 `12`，连续认识 5 次达 `60`（熟悉）、7 次达 `84`（掌握），升级时按完整历史判断记录撤回旧版强度保底值并保留已保存的复习时间和进度：
+每次揭晓答案后，选择「不认识」「模糊」或「认识」。记忆强度范围为 0–100，分为陌生（0–24）、模糊（25–49）、熟悉（50–74）和掌握（75–100）。
 
-| 判断 | 强度变化 | 下次间隔 |
+| 判断 | 强度和等级变化 | 下次复习间隔 |
 | :--- | :--- | :--- |
-| **不认识** | −20 | 10 分钟（回到 L0）/ 12 小时 |
-| **模糊** | +5，上限 100，等级不变 | 当前基础间隔 × 0.6 |
-| **认识** | +12，上限 100，升一级 | 下一等级基础间隔：1 → 3 → 7 → 14 → 30 → 60 天 |
+| 不认识 | −20，降一级，最低为 0 级 | 降至或保持 0 级时为 10 分钟，否则为 12 小时 |
+| 模糊 | +5，等级不变 | 当前等级基础间隔 × 0.6 |
+| 认识，回忆用时不超过 4 秒 | +12，升一级 | 新等级基础间隔。连续认识至少 3 次且距上次复习至少 14 天时，再乘 1.2 |
+| 认识，回忆用时超过 4 秒 | +8，升一级 | 新等级基础间隔 × 0.8 |
 
-- **动态每日计划**：按用户保存的每日新词目标安排任务（旧忙碌程度和考试模式不再调整此数量）；到期词超过 `100` 个时按当日起始积压分批释放。跨本地午夜自动生成新日期计划，长期进度不清零；今日计划进度分列新词数与复习次数，两类目标均达标才算完成，只复习不增加去重词数且计为活跃学习日。
+基础间隔从 0 级起依次为 10 分钟、1 天、3 天、7 天、14 天、30 天和 60 天，6 级以上沿用 60 天。调整后的间隔四舍五入到分钟。回忆超过 3.5 秒或连续至少两次选「模糊」或「不认识」时，系统还会累计一次犹豫记录。
+
+每日新词量由已保存的目标和当前词书剩余新词决定。系统按当天「到期词数＋已完成复习次数」的最高值计算复习量。超过 100 时取 20% 并向上取整，正常计划最多安排 60 次复习，已完成的次数始终保留。新词和复习分别达标后才算完成今日计划。跨本地午夜生成新计划，历史进度保留。
 
 ### 3. 中文释义挑战、原句回忆与精选短文
 
@@ -100,7 +103,7 @@
 ### 5. 多格式词书导入导出与进度备份（v5）
 
 - **导入支持**：UTF-8 JSON、CSV（含 BOM、引号、多行例句）、TXT（多种分隔格式）、Word **DOCX**（含中文表格/正文行）。仅含词头的词条优先匹配本地词典补全释义，未匹配项须在导入预览手动填写后方可保存。
-- **学习备份（v5）与词书导出**：词书导出支持 JSON / CSV / TXT（仅含词书，不含进度）；学习备份使用 JSON 保存完整学习记录、文章、原句准确词形、阅读位置、逐词练习、回忆成绩与待补充词（兼容 v1–v4 备份，新版需重新确认原句目标并清空回忆成绩，缺失必要单词引用时拒绝恢复）。通过「我的 → 导出学习数据」生成 JSON，在另一设备确认「从备份恢复进度」覆盖迁移（提醒与系统授权保留目标设备配置）；全部文件读写经由系统 DocumentViewPicker，无需申请存储权限。
+- **学习备份（v5）与词书导出**：词书导出支持 JSON / CSV / TXT（仅含词书，不含进度）；学习备份使用上限 20 MB 的 JSON 文件 保存完整学习记录、文章、原句准确词形、阅读位置、逐词练习、回忆成绩与待补充词（兼容 v1–v4 备份，恢复旧版原句后需重新确认目标词，旧版不含原句回忆成绩，缺失必要单词引用时拒绝恢复）。通过「我的 → 导出学习数据」生成 JSON，在另一设备确认「从备份恢复进度」覆盖迁移（提醒与系统授权保留目标设备配置）；全部文件读写经由系统 DocumentViewPicker，无需申请存储权限。
 
 ---
 
@@ -116,8 +119,9 @@
 
 ### 本地存储与视觉体验
 
-- **完全离线隐私**：V1 **不需要登录**，不申请联网权限、不发送网络请求；所有学习进度保存在本机 RDB（`ciying.db`）与 Preferences 中；每次学习判断将 `progress`、`review_record`、`daily_plan`、`daily_summary`、`study_session` 纳入同一官方 `Transaction` 原子提交，失败完整回滚。
-- **双主题与沉浸光感**：浅色主题采用 `#F6F2E4` 暖黄底 + 奶油卡片 + 萤光黄强调；深色主题采用中性炭黑 + `#FFD45C` 金黄 + `#665000` 暖黄卡片（主文字对比度约 `6.86:1`）；启用 `ohos.arkui.UIMaterial.state` 原生 `ImmersiveMaterial` 悬浮底栏（高 `56 vp`、底距 `8 vp`、透明遮罩零高度）与 `Navigation BarStyle.STACK` + `ScrollEffectType.GRADUAL_BLUR` 渐进模糊标题栏；支持无障碍字体放大与平板 / 2in1 双列布局（宽限 `1200vp`）。
+- **本地数据**保存在设备上。应用无需登录，也未申请联网权限。每次学习判断都会在同一个 RDB 事务中更新 `word_progress`、`review_record`、`daily_plan`、`daily_summary` 和 `study_session`，写入失败时一起回滚。
+- **双主题与沉浸光感**：浅色主题采用 `#F6F2E4` 暖黄底 + 奶油卡片 + 萤光黄强调；深色主题采用中性炭黑 + `#FFD45C` 金黄 + `#665000` 暖黄卡片（主文字对比度约 `6.86:1`）；启用 `ohos.arkui.UIMaterial.state` 原生 `ImmersiveMaterial` 悬浮底栏（高 `56 vp`、底距 `8 vp`、透明遮罩零高度）与 `Navigation BarStyle.STACK` + `ScrollEffectType.GRADUAL_BLUR` 渐进模糊标题栏；支持无障碍字体放大。
+- **平板与 2in1** 在窗口宽度达到 720vp 时显示侧栏与查词框，窄窗口自动恢复底部导航。支持 Ctrl+1 至 Ctrl+4 切换主页面，Ctrl+K 查词。学习页在 840 × 460vp 及以上支持单词与释义左右对照。
 
 <details>
 <summary>展开查看：完整工程目录结构与数据表映射</summary>
@@ -129,10 +133,10 @@
 ├── 构建：DevEco Studio + Hvigor
 │
 ├── entry/src/main/ets/
-│   ├── pages/              # 主页面（首页、词库、统计、我的）
+│   ├── pages/              # Index、BooksPage、StatisticsPage、ProfilePage 等
 │   ├── components/         # ImmersiveDock 沉浸悬浮底栏
 │   ├── model/              # 数据模型（Word、WordProgress、DailyPlan …）
-│   ├── repository/         # 数据访问层（DatabaseManager、LearningRepository，Schema 6）
+│   ├── repository/         # 数据访问、行映射、历史迁移与备份恢复（Schema 6）
 │   ├── service/            # 业务逻辑
 │   │   ├── ReviewScheduler  # 间隔重复纯函数调度器
 │   │   ├── LearningService  # 学习会话管理
@@ -141,7 +145,7 @@
 │   │   ├── TransferService  # 导入导出
 │   │   ├── FormService      # 桌面卡片更新
 │   │   └── ReminderService  # 代理提醒
-│   ├── store/              # UserSettingsStore（Preferences 持久化）
+│   ├── store/              # UserSettingsStore（RDB 持久化，兼容旧版 Preferences）
 │   ├── widget/pages/       # DailyWordCard、TodayPlanCard
 │   └── utils/              # TimeUtils 等工具
 │
@@ -157,8 +161,9 @@
 | 数据类型 | 存储方式 |
 | :--- | :--- |
 | 词库、学习进度、复习记录 | HarmonyOS RDB（SQLite），`ciying.db`（Schema 6） |
-| 用户设置、当日计划 | Preferences（键值持久化） |
-| 卡片快照 | Preferences（小型 JSON） |
+| 用户设置 | RDB 的 `app_meta` 表，键为 `user_settings`。首次升级从旧版 Preferences 迁入 |
+| 当日计划、每日统计 | RDB 的 `daily_plan` 和 `daily_summary` 表 |
+| 桌面卡片编号、快照和系统提醒编号 | Preferences 的 `lexiglow_forms` 和 `lexiglow_reminders` |
 
 </details>
 
@@ -166,25 +171,19 @@
 
 ## 从源码构建、测试与开发路线
 
-- **环境要求**：**DevEco Studio**（含 HarmonyOS API 26 Release SDK `26.0.0.105`）、**Node.js**（回归脚本）、**Python 3**（词库构建与校验）。
-- **当前版本**：工程版本 **`v1.3.0`**（`versionCode: 200613000`，Bundle ID：`com.lovexjy.lexiglow`）；本地构建与应用市场发布分别验收（精确真题频次与完整 FSRS 属于后续规划工作）。
+- **环境要求**：**DevEco Studio 26.0.1**（含 HarmonyOS API 26.0.1 Release SDK `26.0.1.130`，兼容 `26.0.0`）、**Node.js**（回归脚本）、**Python 3**（词库构建与校验）。
+- **当前版本**：工程版本 **`v2.0.0`**（`versionCode: 200620000`，Bundle ID：`com.lovexjy.lexiglow`）；本地构建与应用市场发布分别验收（精确真题频次与完整 FSRS 属于后续规划工作）。
 
 <details>
 <summary>展开查看：HAP 构建、全套回归验证脚本、词库构建与真机测试命令</summary>
 
 ```sh
 # 1. 构建 HAP
-hvigorw assembleHap --mode module -p module=entry@default -p product=default
+zsh tools/build.sh
 
-# 2. 平台服务、语音流、UI 生命周期及 v1.3 词典/阅读回归检查
-node tools/test-platform.cjs
-node tools/test-pronunciation.cjs
-node tools/test-audio-flow.cjs
-node tools/test-ui-lifecycle.cjs
-node tools/test-lookup-dictionary.cjs
-node tools/test-sentence-recall.cjs
-node tools/test-pending-words.cjs
-node tools/test-curated-reading.cjs
+# 2. 运行所有本地回归脚本。Node.js 需支持 node:sqlite，DOCX 测试需 Python 3。
+# 如系统 python3 不可用，可先设置 LEXIGLOW_PYTHON 为可用解释器的绝对路径。
+for test in tools/test-*.cjs; do node "$test" || break; done
 
 # 3. 从 ECDICT CSV 重建并校验词库
 python3 tools/build_dictionary.py /path/to/ecdict.csv

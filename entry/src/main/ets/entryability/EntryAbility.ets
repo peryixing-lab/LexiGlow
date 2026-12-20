@@ -23,7 +23,9 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AudioService.getInstance().initialize(this.context);
     this.captureRoute(want, false);
-    this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    try {
+      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    } catch (error) { hilog.warn(0x0000, 'Ciying', 'Could not apply system theme'); }
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -62,9 +64,9 @@ export default class EntryAbility extends UIAbility {
       if (err.code) { hilog.error(0x0000, 'Ciying', 'Page load failed, code %{public}d', err.code); }
       else {
         this.mainWindow = windowStage.getMainWindowSync();
-        this.syncWindowBackground();
         this.windowController = new AdaptiveWindowController(this.mainWindow);
         this.windowController.start();
+        this.syncWindowBackground();
         try {
           if (display.isFoldable()) {
             display.on('foldStatusChange', this.foldListener);
@@ -76,12 +78,13 @@ export default class EntryAbility extends UIAbility {
     });
   }
 
-  onConfigurationUpdate(_configuration: Configuration): void {
-    this.syncWindowBackground();
+  onConfigurationUpdate(configuration: Configuration): void {
+    this.syncWindowBackground(configuration.colorMode);
   }
 
-  private syncWindowBackground(): void {
+  private syncWindowBackground(colorMode: ConfigurationConstant.ColorMode | undefined = this.context.config.colorMode): void {
     if (!this.mainWindow) { return; }
+    this.windowController?.syncTitleTheme(colorMode);
     try {
       // System bars and exposed safe-area pixels use the same themed backing as the page.
       const color = this.context.resourceManager.getColorByNameSync('background');
@@ -91,11 +94,19 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private stopFoldListener(): void {
+    if (!this.foldListening) { return; }
+    try {
+      display.off('foldStatusChange', this.foldListener);
+      this.foldListening = false;
+    } catch (error) { hilog.warn(0x0000, 'Ciying', 'Could not remove fold listener'); }
+  }
+
   onWindowStageDestroy(): void {
     this.windowController?.stop();
     this.windowController = undefined;
     this.mainWindow = undefined;
-    if (this.foldListening) { display.off('foldStatusChange', this.foldListener); this.foldListening = false; }
+    this.stopFoldListener();
   }
 
   onForeground(): void { this.context.eventHub.emit('appVisibility', true); }
@@ -106,7 +117,7 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     this.windowController?.stop();
     this.mainWindow = undefined;
-    if (this.foldListening) { display.off('foldStatusChange', this.foldListener); this.foldListening = false; }
+    this.stopFoldListener();
     LiveStudyService.getInstance().stop();
     AudioFlowService.getInstance().release();
     AudioService.getInstance().destroy();

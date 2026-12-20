@@ -180,6 +180,32 @@ function makeRouteHandler({ ready = true, onboarded = true, restoring = false } 
     assert.deepEqual(effects.paths, [{ name: 'TodayPlan', parameters: '' }]);
     assert.deepEqual(effects.started, []);
   });
+  await check('selection is optional and only connected devices can open a preview', async () => {
+    const events = [], opened = [];
+    let supported = false, listener;
+    const stubs = {
+      exports: {}, rpc: { RemoteObject: class {} }, hilog: { warn() {} },
+      SelectionExtensionAbility: class { context = { startAbility: async want => opened.push(want) }; },
+      canIUse: name => supported && name === 'SystemCapability.SelectionInput.Selection',
+      selectionManager: {
+        on(name, callback) { events.push(name); listener = callback; },
+        off(name, callback) { assert.equal(callback, listener); events.push('off'); },
+        async getSelectionContent() { return 'glow'; }
+      }
+    };
+    const code = read('selectionability/WordSelectionAbility.ets').replace(/^import .*;\s*$/gm, '');
+    new Function(...Object.keys(stubs), transpile(code))(...Object.values(stubs));
+    const extension = new stubs.exports.default();
+    extension.onConnect({}); extension.onDisconnect();
+    assert.deepEqual(events, []);
+    supported = true;
+    extension.onConnect({}); extension.onConnect({});
+    listener(); await drain();
+    assert.equal(opened[0].parameters.lexiglowSharedText, 'glow');
+    listener(); extension.onDisconnect(); await drain();
+    assert.equal(opened.length, 1);
+    assert.deepEqual(events, ['selectionCompleted', 'off']);
+  });
   await check('system declaration matches the configured platform link and preserves launcher skill', () => {
     const modulePath = path.join(root, 'entry/src/main/module.json5');
     const config = JSON.parse(fs.readFileSync(modulePath, 'utf8').replace(/,\s*([}\]])/g, '$1'));

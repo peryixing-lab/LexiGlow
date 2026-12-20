@@ -26,6 +26,7 @@ export class TransferService {
   private static readonly MAX_BYTES: number = 5 * 1024 * 1024;
   private static readonly MAX_WORDS: number = 5000;
 
+  /** @throws { BusinessError } The picker or file read failed before import preview. */
   static async importFile(context: common.UIAbilityContext): Promise<ImportedBook> {
     const options = new picker.DocumentSelectOptions();
     options.maxSelectNumber = 1;
@@ -73,6 +74,7 @@ export class TransferService {
     }
   }
 
+  /** @throws { BusinessError } The backup file could not be opened or read. */
   static async importBackup(context: common.UIAbilityContext): Promise<DataExport> {
     const options = new picker.DocumentSelectOptions();
     options.maxSelectNumber = 1;
@@ -101,6 +103,7 @@ export class TransferService {
     } finally { await fileIo.close(file); }
   }
 
+  /** @throws { BusinessError } The selected backup destination could not be written. */
   static async exportFile(context: common.UIAbilityContext, data: string): Promise<string> {
     if (new util.TextEncoder().encodeInto(data).byteLength > BackupService.MAX_BYTES) {
       throw new Error('学习备份超过 20 MB，暂时无法导出完整备份');
@@ -109,6 +112,7 @@ export class TransferService {
       `词萤学习备份_${dateKey(Date.now())}.json`, 'JSON 数据|.json');
   }
 
+  /** @throws { BusinessError } The selected word list destination could not be written. */
   static async exportBookFile(context: common.UIAbilityContext, name: string, words: Word[],
     format: string): Promise<string> {
     const content = TransferService.formatBook(name, words, format);
@@ -142,6 +146,7 @@ export class TransferService {
     throw new Error('请选择 JSON、CSV 或 TXT 导出格式');
   }
 
+  /** @throws { BusinessError } Propagate write and close failures to prevent a false success message. */
   private static async save(context: common.UIAbilityContext, data: string, filename: string,
     filter: string): Promise<string> {
     const options = new picker.DocumentSaveOptions();

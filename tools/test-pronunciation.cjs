@@ -20,11 +20,13 @@ require.extensions['.ets'] = function(module, filename) {
   module._compile(result.outputText, filename);
 };
 const observe = promise => promise.then(value => ({ value }), error => ({ error }));
-async function withHarness(run, voices) {
+async function withHarness(run, voices, { supportsPause = false, api2601 = supportsPause } = {}) {
   delete require.cache[servicePath];
   delete require.cache[path.resolve(__dirname, '../entry/src/main/ets/service/OfflineVoiceResources.ets')];
-  const clock = createClock(), resources = createVoiceResources(), native = createNativeAudio({ voices });
-  kits = { '@kit.CoreSpeechKit': { textToSpeech: native.tts }, '@kit.BasicServicesKit': {}, '@kit.AbilityKit': {},
+  const clock = createClock(), resources = createVoiceResources(), native = createNativeAudio({ voices, supportsPause });
+  kits = { '@kit.CoreSpeechKit': { textToSpeech: native.tts },
+    '@kit.BasicServicesKit': { deviceInfo: { apiAvailable: v => api2601 && v === '26.0.1' } },
+    '@kit.AbilityKit': {},
     '@kit.CoreFileKit': { fileIo: resources.fileIo }, '@kit.PerformanceAnalysisKit': { hilog: { warn() {}, info() {} } } };
   const { AudioService } = require(servicePath), audio = AudioService.getInstance();
   audio.initialize(resources.context);
@@ -198,7 +200,29 @@ const tests = [
     const unrelated = h.resources.context.cacheDir + '/other-model/model.onnx'; h.resources.files.set(unrelated, new Uint8Array([2]));
     h.audio.initialize(h.resources.context); await settle();
     assert.deepEqual([...h.resources.files.keys()].sort(), [folder + '/my-study.json', unrelated].sort());
-  })]
+  })],
+  ['API 26.0.1 pause suspends watchdog and resume finishes the same utterance', () => withHarness(async h => {
+    const playback = h.audio.speak('A gentle light shines.'); await settle();
+    const engine = h.engines[0];
+    assert.equal(h.audio.pause(), true);
+    assert.equal(h.audio.isPaused(), true);
+    assert.equal(engine.paused, true);
+    assert.equal(engine.pauses, 1);
+    await h.clock.advance(120000);
+    assert.equal(h.audio.isPaused(), true, 'watchdog must not fire while paused');
+    assert.equal(h.audio.resume(), true);
+    assert.equal(h.audio.isPaused(), false);
+    assert.equal(engine.paused, false);
+    assert.equal(engine.resumes, 1);
+    await h.complete(); await playback;
+    assert.equal(h.spoken.length, 1);
+  }, undefined, { supportsPause: true })],
+  ['API 26.0.0 devices fall back cleanly when pause is unavailable', () => withHarness(async h => {
+    const playback = h.audio.speak('glow'); await settle();
+    assert.equal(h.audio.pause(), false);
+    assert.equal(h.audio.isPaused(), false);
+    await h.complete(); await playback;
+  }, undefined, { supportsPause: true, api2601: false })]
 ];
 (async () => {
   let failures = 0;

@@ -1,4 +1,6 @@
 import { common, UIExtensionContentSession } from '@kit.AbilityKit';
+import { accessibility } from '@kit.AccessibilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { SharedWordService } from '../service/SharedWordService';
 
 @Entry({ useSharedStorage: true })
@@ -9,6 +11,28 @@ struct SharedWordPage {
   @LocalStorageProp('shareSession') session: UIExtensionContentSession | undefined = undefined;
   @State opening: boolean = false;
   @State message: string = '';
+  @State reduceMotion: boolean = false;
+
+  aboutToAppear(): void {
+    try {
+      this.reduceMotion = accessibility.isAnimationReduceEnabledSync();
+    } catch {
+      this.reduceMotion = false;
+    }
+  }
+
+  pageTransition() {
+    if (this.reduceMotion) {
+      PageTransitionEnter({ duration: 0 });
+      PageTransitionExit({ duration: 0 });
+    } else if (deviceInfo.deviceType === '2in1') {
+      PageTransitionEnter({ duration: 200, curve: Curve.Friction }).opacity(0);
+      PageTransitionExit({ duration: 150, curve: Curve.Sharp }).opacity(0);
+    } else {
+      PageTransitionEnter({ duration: 250, curve: Curve.Friction }).slide(SlideEffect.Bottom).opacity(0);
+      PageTransitionExit({ duration: 200, curve: Curve.Sharp }).slide(SlideEffect.Bottom).opacity(0);
+    }
+  }
 
   private async openPreview(): Promise<void> {
     if (this.opening || SharedWordService.wordsFromText(this.sharedText).length === 0) { return; }

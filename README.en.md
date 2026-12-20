@@ -166,8 +166,8 @@ LexiGlow (词萤)
 
 ## Build from Source, Testing, and Roadmap
 
-- **Requirements**: **DevEco Studio** (with HarmonyOS API 26 Release SDK `26.0.0.105`), **Node.js** (for regression scripts), and **Python 3** (for lexicon building and verification).
-- **Current Version**: Project version **`v1.3.0`** (`versionCode: 200613000`, Bundle ID: `com.lovexjy.lexiglow`). Local builds and AppGallery releases are verified separately (exact past-exam frequencies and full FSRS scheduling remain planned future work).
+- **Requirements**: **DevEco Studio 26.0.1** (with HarmonyOS API 26.0.1 Release SDK `26.0.1.130`, compatible with `26.0.0`), **Node.js** (for regression scripts), and **Python 3** (for lexicon building and verification).
+- **Current Version**: Project version **`v2.0.0`** (`versionCode: 200620000`, Bundle ID: `com.lovexjy.lexiglow`). Local builds and AppGallery releases are verified separately (exact past-exam frequencies and full FSRS scheduling remain planned future work).
 
 <details>
 <summary>Expand to view: HAP build, regression verification suite, lexicon build, and on-device test commands</summary>

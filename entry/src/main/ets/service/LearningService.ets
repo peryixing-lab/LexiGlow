@@ -61,7 +61,9 @@ export class LearningService {
     console.info('[LexiGlowStartup] settings begin');
     await this.settingsStore.initialize(context, this.database);
     console.info('[LexiGlowStartup] catalog read');
-    const bytes = await context.resourceManager.getRawFileContent('wordbooks/catalog.json');
+    let bytes: Uint8Array;
+    try { bytes = await context.resourceManager.getRawFileContent('wordbooks/catalog.json'); }
+    catch (error) { throw new Error('无法读取内置词书资源'); }
     const catalog = JSON.parse(util.TextDecoder.create('utf-8').decodeToString(bytes)) as DictionaryCatalog;
     if (!Number.isInteger(catalog.version) || catalog.version < 1 || !Array.isArray(catalog.books) ||
       catalog.books.length === 0) {

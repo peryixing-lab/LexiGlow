@@ -1,3 +1,4 @@
+import { databaseError, DatabaseRows } from './DatabaseRows';
 import { common } from '@kit.AbilityKit';
 import { relationalStore } from '@kit.ArkData';
 
@@ -64,15 +65,17 @@ export class DatabaseTransaction {
   }
 
   async executeSql(sql: string, args: relationalStore.ValueType[] = []): Promise<void> {
-    await this.transaction.execute(sql, args);
+    try { await this.transaction.execute(sql, args); }
+    catch (error) { throw databaseError('写入', error as Error); }
   }
 
-  querySql(sql: string, args: relationalStore.ValueType[] = []): Promise<relationalStore.ResultSet> {
-    return this.transaction.querySql(sql, args);
+  querySql(sql: string, args: relationalStore.ValueType[] = []): Promise<DatabaseRows> {
+    return DatabaseRows.query(this.transaction, sql, args);
   }
 
-  batchInsert(table: string, values: relationalStore.ValuesBucket[]): Promise<number> {
-    return this.transaction.batchInsert(table, values);
+  async batchInsert(table: string, values: relationalStore.ValuesBucket[]): Promise<number> {
+    try { return await this.transaction.batchInsert(table, values); }
+    catch (error) { throw databaseError('批量写入', error as Error); }
   }
 }
 
@@ -87,8 +90,10 @@ export class DatabaseManager {
     const config: relationalStore.StoreConfig = {
       name: databaseName, securityLevel: relationalStore.SecurityLevel.S1
     };
-    this.store = await relationalStore.getRdbStore(context, config);
-    await this.store.executeSql('PRAGMA foreign_keys = ON');
+    try {
+      this.store = await relationalStore.getRdbStore(context, config);
+      await this.store.executeSql('PRAGMA foreign_keys = ON');
+    } catch (error) { throw databaseError('打开', error as Error); }
     if (this.store.version > SCHEMA_VERSION) {
       throw new Error('学习数据来自较新版本，请更新词萤后再打开');
     }

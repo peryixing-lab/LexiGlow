@@ -1,3 +1,4 @@
+import { DatabaseRows } from './DatabaseRows';
 import { relationalStore } from '@kit.ArkData';
 import { Article, ArticleSummary } from '../model/ArticleModels';
 import { articleWordCandidates, MAX_ARTICLES, normalizeArticleBody } from '../utils/ArticleTokenizer';
@@ -12,7 +13,7 @@ export class ArticleRepository {
   }
 
   async list(): Promise<ArticleSummary[]> {
-    const rows = await this.database.getStore().querySql(
+    const rows = await DatabaseRows.query(this.database.getStore(),
       'SELECT id,title,LENGTH(body) AS character_count,created_at FROM article ORDER BY created_at DESC,id DESC LIMIT 20');
     const articles: ArticleSummary[] = [];
     try {
@@ -28,7 +29,7 @@ export class ArticleRepository {
 
   async get(id: number): Promise<Article | undefined> {
     if (!Number.isInteger(id) || id <= 0) { return undefined; }
-    const rows = await this.database.getStore().querySql('SELECT id,title,body,created_at FROM article WHERE id=?', [id]);
+    const rows = await DatabaseRows.query(this.database.getStore(), 'SELECT id,title,body,created_at FROM article WHERE id=?', [id]);
     try {
       if (!rows.goToFirstRow()) { return undefined; }
       const article = new Article();
@@ -73,7 +74,7 @@ export class ArticleRepository {
       const chunk = spellings.slice(start, start + 80);
       const candidates = Array.from(new Set<string>(chunk.flatMap((word: string) => this.candidates(word))));
       if (candidates.length === 0) { continue; }
-      const rows = await this.database.getStore().querySql(
+      const rows = await DatabaseRows.query(this.database.getStore(),
         `SELECT w.word FROM word w JOIN word_progress p ON p.word_id=w.id WHERE p.review_count>0 AND w.word COLLATE NOCASE IN (${candidates.map(() => '?').join(',')})`, candidates);
       const known = new Set<string>();
       try { while (rows.goToNextRow()) { known.add(rows.getString(0).toLowerCase()); } } finally { rows.close(); }
@@ -98,7 +99,7 @@ export class ArticleRepository {
     // Paragraphs are capped at 160 tokens (at most 80 words). Each word has at most 6 candidates.
     if (values.length > 900) { throw new Error('文章段落过长，请重新载入'); }
     const placeholders = values.map(() => '?').join(',');
-    const rows = await this.database.getStore().querySql(
+    const rows = await DatabaseRows.query(this.database.getStore(),
       `SELECT w.word,COALESCE(p.strength,0) FROM word w LEFT JOIN word_progress p ON w.id=p.word_id WHERE w.word COLLATE NOCASE IN (${placeholders})`, values);
     const matched = new Map<string, number>();
     try {

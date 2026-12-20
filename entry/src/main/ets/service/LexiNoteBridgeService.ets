@@ -339,11 +339,12 @@ export class LexiNoteBridgeService {
         fs.closeSync(file);
       }
     } catch (_) {
-      if (fs.accessSync(path)) {
-        try {
+      try {
+        const size = fs.statSync(path).size;
+        if (size > 0 && size <= 512 * 1024) {
           return (fs.readTextSync(path) || '').replace(/^\uFEFF/, '');
-        } catch (_) {}
-      }
+        }
+      } catch (_) { return ''; }
       return '';
     }
   }
@@ -384,6 +385,7 @@ export class LexiNoteBridgeService {
     return result;
   }
 
+  /** @throws { BusinessError } The cache file could not be created or flushed. */
   static writeShareFile(context: common.Context, title: string, markdownContent: string): string {
     const baseDir = context.cacheDir || context.filesDir;
     const shareDir = `${baseDir}/lexinote-share`;
@@ -428,6 +430,7 @@ export class LexiNoteBridgeService {
     return (fallbackTitle || '词萤学习笔记').replace(/\.(md|markdown|txt)$/i, '').trim() || '词萤学习笔记';
   }
 
+  /** @throws { BusinessError } The share file or system share panel is unavailable. */
   static async shareMarkdownToLexiNote(
     context: common.UIAbilityContext,
     title: string,

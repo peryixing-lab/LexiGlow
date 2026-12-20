@@ -30,15 +30,20 @@ require.extensions['.ets'] = function(module, filename) {
 
 const drain = async () => { for (let i = 0; i < 10; i++) { await new Promise(resolve => setImmediate(resolve)); } };
 
-function createHarness({ requirePlayingStream = false, delaySessionCreation = false, voices } = {}) {
+function createHarness({ failListener, audioSupported = true, requirePlayingStream = false, delaySessionCreation = false, voices, supportsPause = false, api2601 = supportsPause } = {}) {
   for (const filename of Object.keys(require.cache)) {
     if (filename.startsWith(sources + path.sep)) { delete require.cache[filename]; }
+  }
+  global.canIUse = capability => audioSupported && capability === 'SystemCapability.Multimedia.Audio.Core';
+  function register(map, name, callback) {
+    if (name === failListener) { failListener = undefined; throw new Error('listener registration failed'); }
+    map.set(name, callback);
   }
   let activated = false, background = 0;
   const clock = createClock();
   const timers = clock.timers, sessions = [], events = [], audioEvents = new Map();
   const resources = createVoiceResources();
-  const native = createNativeAudio({ voices,
+  const native = createNativeAudio({ voices, supportsPause,
     onSpeech: request => events.push(['speech', request.text, request.language]) });
   const { engines, spoken } = native;
   const taskEvents = new Map(), warnings = [];
@@ -46,7 +51,7 @@ function createHarness({ requirePlayingStream = false, delaySessionCreation = fa
   const sessionGate = delaySessionCreation ? new Promise(resolve => { sessionGateResolve = resolve; }) : Promise.resolve();
   const audioSession = {
     setAudioSessionScene(scene) { events.push(['scene', scene]); },
-    on(name, callback) { audioEvents.set(name, callback); },
+    on(name, callback) { register(audioEvents, name, callback); },
     off(name, callback) { if (audioEvents.get(name) === callback) { audioEvents.delete(name); } },
     async activateAudioSession() { activated = true; events.push(['audio-activate']); },
     async deactivateAudioSession() { activated = false; events.push(['audio-deactivate']); },
@@ -59,6 +64,7 @@ function createHarness({ requirePlayingStream = false, delaySessionCreation = fa
     } },
     '@kit.CoreFileKit': { fileIo: resources.fileIo },
     '@kit.CoreSpeechKit': { textToSpeech: native.tts },
+    '@kit.BasicServicesKit': { deviceInfo: { apiAvailable: v => api2601 && v === '26.0.1' } },
     '@kit.PerformanceAnalysisKit': { hilog: { warn(...args) { warnings.push(args); }, info() {} } },
     '@kit.AVSessionKit': { avSession: {
       PlaybackState: { PLAYBACK_STATE_PLAY: 1, PLAYBACK_STATE_PAUSE: 2 },
@@ -79,7 +85,7 @@ function createHarness({ requirePlayingStream = false, delaySessionCreation = fa
         sessions.push(session); return session;
       }
     } },
-    '@kit.AudioKit': { audio: {
+    '@ohos.multimedia.audio': { default: {
       getAudioManager() { return { getSessionManager() { return audioSession; } }; },
       AudioSessionScene: { AUDIO_SESSION_SCENE_MEDIA: 1 },
       AudioConcurrencyMode: { CONCURRENCY_DEFAULT: 0 },
@@ -93,7 +99,7 @@ function createHarness({ requirePlayingStream = false, delaySessionCreation = fa
     } },
     '@kit.BackgroundTasksKit': { backgroundTaskManager: {
       BackgroundMode: { AUDIO_PLAYBACK: 2 },
-      on(name, callback) { taskEvents.set(name, callback); },
+      on(name, callback) { register(taskEvents, name, callback); },
       off(name, callback) { if (taskEvents.get(name) === callback) { taskEvents.delete(name); } },
       async startBackgroundRunning(_context, mode) {
         assert.equal(mode, 2); assert.equal(activated, true, 'audio focus must be activated');
@@ -134,7 +140,7 @@ function createHarness({ requirePlayingStream = false, delaySessionCreation = fa
         assert.equal(timers.size, 0, 'release must cancel recall and TTS watchdog timers');
         assert.equal(native.downloads.length, 0, 'flow cannot download a speech model');
         assert.ok(engines.every(engine => engine.shutdowns === 1), 'all system speech engines must shut down once');
-      } finally { clock.restore(); }
+      } finally { clock.restore(); delete global.canIUse; }
     }
   };
 }
@@ -148,6 +154,25 @@ async function withHarness(options, run) {
 }
 
 const tests = [
+  ['unsupported audio skips native playback', async () => withHarness({audioSupported: false}, async h => {
+    await h.flow.start([word(1, 'glow')], h.context);
+    assert.equal(h.flow.getState().status, 'error');
+    assert.equal(h.sessions.length, 0);
+  })],
+  ...['audioSessionDeactivated', 'audioSessionStateChanged', 'currentOutputDeviceChanged', 'continuousTaskCancel']
+    .map(failListener => [`partial registration rolls back at ${failListener} and allows retry`, async () =>
+      withHarness({ failListener }, async h => {
+        await h.flow.start([word(1, 'glow')], h.context);
+        assert.equal(h.flow.getState().status, 'error');
+        assert.equal(h.audioEvents.size, 0);
+        assert.equal(h.taskEvents.size, 0);
+        assert.equal(h.sessions[0].destroyed, true);
+        await h.flow.start([word(2, 'shine')], h.context);
+        await drain();
+        assert.equal(h.flow.getState().status, 'playing');
+        assert.equal(h.audioEvents.size, 3);
+        assert.equal(h.taskEvents.size, 1);
+      })]),
   ['downloadable English falls back to installed bilingual speech for the full queue without downloading', async () => withHarness({
     voices: [
       { language: 'en-US', person: 8, style: 'interaction-broadcast', status: 'GA' },
@@ -268,6 +293,41 @@ const tests = [
     const speech = h.events.findIndex(event => event[0] === 'speech');
     assert.ok(speech >= 0 && start > speech, 'a real speech stream must precede the background request');
     assert.equal(h.background, 1);
+  })],
+  ['API 26.0.1 pause and resume continues the same speech utterance in Audio Flow', async () => withHarness({ supportsPause: true }, async h => {
+    await h.flow.start([word(1, 'glow', 'n. 微光', 'A gentle light shines.')], h.context); await drain();
+    await h.complete(); await h.advance(2000); await h.complete();
+    assert.equal(h.flow.getState().stage, 'example');
+    const countBeforePause = h.spoken.length;
+    h.flow.pause(); await drain();
+    assert.equal(h.flow.getState().status, 'paused');
+    assert.equal(h.background, 0);
+    assert.equal(h.speech.isPaused(), true);
+    await h.flow.resume(); await drain();
+    assert.equal(h.flow.getState().status, 'playing');
+    assert.equal(h.flow.getState().stage, 'example');
+    assert.equal(h.background, 1);
+    assert.equal(h.spoken.length, countBeforePause, 'resume must continue existing utterance instead of re-speaking');
+    await h.complete();
+    assert.equal(h.flow.getState().status, 'completed');
+  })],
+  ['next and foreground interruption safely cancel a paused TTS utterance', async () => withHarness({ supportsPause: true }, async h => {
+    await h.flow.start([word(1, 'glow'), word(2, 'shine')], h.context); await drain();
+    h.flow.pause(); await drain();
+    assert.equal(h.speech.isPaused(), true);
+    const foreground = h.speech.speak('bright'); await drain();
+    assert.equal(h.speech.isPaused(), false);
+    await h.complete(); await foreground;
+    await h.flow.resume(); await drain();
+    assert.equal(h.flow.getState().status, 'playing');
+    assert.equal(h.flow.getState().stage, 'word');
+    assert.equal(h.spoken.at(-1).text, 'glow', 'interrupted utterance replays from the interrupted stage');
+    h.flow.pause(); await drain();
+    assert.equal(h.speech.isPaused(), true);
+    await h.flow.next(); await drain();
+    assert.equal(h.speech.isPaused(), false);
+    assert.equal(h.flow.getState().index, 1);
+    assert.equal(h.flow.getState().status, 'paused');
   })]
 ];
 

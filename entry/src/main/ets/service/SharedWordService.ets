@@ -45,6 +45,7 @@ export class SharedWordService {
     return true;
   }
 
+  /** @throws { BusinessError } ShareKit may reject an invalid or expired sharing request. */
   static async textFromWant(want: Want): Promise<string> {
     const selected = want.parameters?.lexiglowSharedText;
     if (typeof selected === 'string') { return selected.trim().slice(0, 4096); }

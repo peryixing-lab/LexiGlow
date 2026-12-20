@@ -230,6 +230,32 @@ const seedVersionOneLearningState = async (repo, store, now) => {
   const actualNow = Date.now;
   Date.now = () => now;
   let service = new LearningService();
+  await check('cursor read failure propagates without discarding an interrupted session', async () => {
+    let closed = 0;
+    const failed = Object.assign(new Error('private SQL details'), { code: 14800000 });
+    const rows = { goToFirstRow: () => true, getString() { throw failed; }, close() { closed++; } };
+    const repo = new LearningRepository({ getStore: () => ({ querySql: async () => rows }) });
+    await assert.rejects(repo.loadSession(), error =>
+      error.message.includes('14800000') && !error.message.includes('private SQL'));
+    assert.equal(closed, 1);
+    rows.getString = () => 'invalid JSON';
+    assert.deepEqual(await repo.loadSession(), new models.StudySession());
+    assert.equal(closed, 2);
+  });
+  await check('named columns are cached per cursor and missing columns abort conversion', async () => {
+    const rows = new ResultSet([{ id: 1, word: 'glow' }, { id: 2, word: 'shine' }]);
+    let lookups = 0, closed = 0;
+    rows.getColumnIndex = name => { lookups++; return rows.columns.indexOf(name); };
+    rows.close = () => { closed++; };
+    const repo = new LearningRepository({ getStore: () => ({ querySql: async () => rows }) });
+    await assert.rejects(repo.queryWords('SELECT id, word FROM word'), /phonetic/);
+    assert.equal(closed, 1);
+    rows.index = -1; lookups = 0;
+    rows.columns.push('phonetic', 'meaning', 'example', 'translation');
+    assert.deepEqual((await repo.queryWords('SELECT * FROM word')).map(item => item.word), ['glow', 'shine']);
+    assert.equal(lookups, 6);
+    assert.equal(closed, 2);
+  });
   await check('result intervals, strength bounds and immutable input', async () => {
     const p = new models.WordProgress();
     assert.equal(scheduleReview(p, models.ReviewResult.FORGET, now).nextReviewAt - now, 600000);

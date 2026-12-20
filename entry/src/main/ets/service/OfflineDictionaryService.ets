@@ -12,7 +12,9 @@ export class OfflineDictionaryService {
 
   async initialize(context: common.Context): Promise<LookupDictionaryPack> {
     if (this.pack) { return this.pack; }
-    const bytes = await context.resourceManager.getRawFileContent('dictionary/lookup-v1.json');
+    let bytes: Uint8Array;
+    try { bytes = await context.resourceManager.getRawFileContent('dictionary/lookup-v1.json'); }
+    catch (error) { throw new Error('无法读取查询词典资源'); }
     const pack = JSON.parse(util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(bytes)) as LookupDictionaryPack;
     OfflineDictionaryService.validate(pack);
     this.index(pack);

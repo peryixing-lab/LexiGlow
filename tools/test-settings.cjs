@@ -7,12 +7,14 @@ const { DatabaseSync } = require('node:sqlite');
 const ts = require(process.env.LEXIGLOW_TYPESCRIPT ||
   '/Applications/DevEco-Studio.app/Contents/plugins/openharmony/ace-server/node_modules/typescript');
 
+let legacyUnavailable = false;
 let persisted = undefined;
 let flushes = 0;
 const originalLoad = Module._load;
 Module._load = function(name, parent, isMain) {
   if (name === '@kit.AbilityKit') return {};
   if (name === '@kit.ArkData') return { preferences: { async getPreferences() {
+    if (legacyUnavailable) { throw new Error('legacy Preferences unavailable'); }
     const values = new Map(persisted === undefined ? [] : [['settings', persisted]]);
     return {
       async get(key, fallback) { return values.has(key) ? values.get(key) : fallback; },
@@ -151,6 +153,19 @@ const check = async (label, action) => {
       store.acceptCommitted(restored);
       assert.deepEqual(store.getSettings(), restored);
       assert.deepEqual((await open(database)).getSettings(), restored);
+    });
+  });
+  await check('migrated settings can be loaded and saved when legacy Preferences is unavailable', async () => {
+    await withDatabase(async database => {
+      const original = await open(database);
+      legacyUnavailable = true;
+      try {
+        const reopened = await open(database);
+        assert.deepEqual(reopened.getSettings(), original.getSettings());
+        const changed = Object.assign(reopened.getSettings(), { dailyNewTarget: 30 });
+        await reopened.save(changed);
+        assert.deepEqual((await open(database)).getSettings(), changed);
+      } finally { legacyUnavailable = false; }
     });
   });
   await check('a failed SQLite settings commit preserves persisted and in-memory choices and a later save succeeds', async () => {

@@ -16,7 +16,7 @@ layoutModule.filename = filename;
 layoutModule._compile(compiled.outputText, filename);
 const { PAGE_MAX_WIDTH, DASHBOARD_MAX_WIDTH, primaryPageMaxWidth, dashboardUsesColumns,
   pageHorizontalPadding, primaryNavigationRailWidth,
-  responsiveColumnCount, responsiveCardWidth, usesTopNavigation } = layoutModule.exports;
+  responsiveColumnCount, responsiveCardWidth, usesWorkspace, usesSplitStudy } = layoutModule.exports;
 
 const policies = [
   { name: 'books', minimum: 320, maximum: 3, gap: 12 },
@@ -50,14 +50,15 @@ function cardGeometry(contentWidth, policy) {
   return { columns, cardWidth };
 }
 
-// Large-device tabs and word destinations receive the full window width;
-// other devices retain their existing navigation rail at 840vp.
+// Only primary pages share the window with the navigation rail.
 function windowGeometry(windowWidth, policy, deviceType = '2in1') {
   const rail = policy.name !== 'learned words' ? primaryNavigationRailWidth(windowWidth, deviceType) : 0;
   const paneWidth = windowWidth - rail;
   const padding = pageHorizontalPadding(paneWidth);
   const contentWidth = Math.max(0, Math.min(paneWidth, primaryPageMaxWidth(policy.pageIndex || 0)) - padding * 2);
-  return { paneWidth, padding, contentWidth, ...cardGeometry(contentWidth, policy) };
+  const adjusted = policy.name === 'books' && usesWorkspace(windowWidth, deviceType) ?
+    { ...policy, minimum: 280 } : policy;
+  return { paneWidth, padding, contentWidth, ...cardGeometry(contentWidth, adjusted) };
 }
 
 check('phone, tablet and 2in1 panes fit every card policy', () => {
@@ -77,19 +78,28 @@ check('phone, tablet and 2in1 panes fit every card policy', () => {
   }
 });
 
-check('top navigation transition preserves the full tablet and 2in1 content width', () => {
+check('workspace breakpoints reserve the rail exactly once and leave destinations full width', () => {
   for (const deviceType of ['tablet', '2in1']) {
-    for (const width of [839, 840, 841]) {
-      assert.equal(usesTopNavigation(width, deviceType), width >= 840);
-      for (const policy of policies.slice(0, 2)) {
-        const result = windowGeometry(width, policy, deviceType);
-        assert.equal(result.paneWidth, width);
-        assert.equal(result.contentWidth, width - 48);
+    for (const [width, rail] of [[719.99, 0], [720, 80], [768, 80], [1039.99, 80], [1040, 192],
+      [1279.99, 192], [1280, 212], [1920, 212]]) {
+      assert.equal(usesWorkspace(width, deviceType), rail !== 0);
+      assert.equal(primaryNavigationRailWidth(width, deviceType), rail);
+      const shelf = windowGeometry(width, policies[0], deviceType);
+      assert.equal(shelf.paneWidth, width - rail);
+      assert.equal(windowGeometry(width, policies[2], deviceType).paneWidth, width);
+      if (rail > 0) {
+        assert.ok(shelf.contentWidth >= 592 && shelf.columns >= 2);
+        const left = shelf.contentWidth >= 780 ? (shelf.contentWidth - 20) * 1.25 / 2.25 : shelf.contentWidth;
+        assert.ok(left >= 420, 'space for the ring, counts and two actions');
       }
     }
+    assert.equal(usesSplitStudy(839.99, 900, deviceType), false);
+    assert.equal(usesSplitStudy(840, 460, deviceType), true);
+    assert.equal(usesSplitStudy(1280, 459.99, deviceType), false);
   }
   for (const deviceType of ['phone', 'wearable', 'unknown']) {
-    assert.equal(usesTopNavigation(1920, deviceType), false);
+    assert.equal(usesWorkspace(1920, deviceType), false);
+    assert.equal(usesSplitStudy(1920, 1080, deviceType), false);
     assert.equal(primaryNavigationRailWidth(839, deviceType), 0);
     assert.equal(primaryNavigationRailWidth(840, deviceType), 104);
   }
@@ -144,7 +154,7 @@ check('page gutters change at 360vp and 1200vp without overflowing rows', () => 
 });
 
 check('resize out and back returns identical geometry', () => {
-  const widths = [320, 360, 600, 839, 840, 841, 960, 1199, 1200, 1303, 1304, 1600, 1920, 2560];
+  const widths = [320, 360, 600, 719, 720, 839, 840, 907, 908, 960, 1039, 1040, 1199, 1200, 1279, 1280, 1600, 1920, 2560];
   for (const policy of policies) {
     const firstPass = new Map(widths.map(width => [width, windowGeometry(width, policy)]));
     for (const width of [...widths].reverse().concat(widths)) {

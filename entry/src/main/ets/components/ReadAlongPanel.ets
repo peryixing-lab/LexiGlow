@@ -5,6 +5,8 @@ import { ReadAlongRecorderService } from '../service/ReadAlongRecorderService';
 export struct ReadAlongPanel {
   @Param word: string = '';
   @Param visible: boolean = true;
+  private readonly supported: boolean = canIUse('SystemCapability.Multimedia.Audio.Core') &&
+    canIUse('SystemCapability.Multimedia.Media.Core');
   @Local permission: string = 'unknown';
   @Local status: string = 'idle';
   @Local hasRecording: boolean = false;
@@ -111,7 +113,9 @@ export struct ReadAlongPanel {
       }.width('100%')
       Text('录音仅留在本机，离开单词详情即删除。').fontSize(13).lineHeight(21)
         .fontColor($r('app.color.text_secondary')).width('100%')
-      if (this.permission === 'unknown' || this.permission === 'requesting') {
+      if (!this.supported) {
+        Text('当前设备不支持跟读录音和回放。').fontSize(14).fontColor($r('app.color.text_secondary'))
+      } else if (this.permission === 'unknown' || this.permission === 'requesting') {
         Button(this.permission === 'requesting' ? '正在申请麦克风权限…' : '开启跟读')
           .width('100%').height(48).fontColor($r('app.color.text_primary')).backgroundColor($r('app.color.soft_surface'))
           .enabled(this.permission !== 'requesting').onClick(() => { this.enable(); })

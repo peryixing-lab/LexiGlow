@@ -1,5 +1,5 @@
 import { textToSpeech } from '@kit.CoreSpeechKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { OfflineVoiceResources } from './OfflineVoiceResources';
@@ -29,6 +29,9 @@ export class AudioService {
   private resolvePlayback?: () => void;
   private rejectPlayback?: (error: Error) => void;
   private timer: number = -1;
+  private paused: boolean = false;
+  private timeoutDeadline: number = 0;
+  private remainingTimeout: number = 0;
   private foregroundInterruption?: () => void;
   private onPlaybackStarted?: () => void;
   private listener: textToSpeech.SpeakListener = {
@@ -296,10 +299,7 @@ export class AudioService {
       this.resolvePlayback = resolve;
       this.rejectPlayback = reject;
       const timeout = Math.max(30000, Math.min(120000, value.length * 250));
-      this.timer = setTimeout(() => {
-        this.finish(new Error('系统语音播放未能完成，请重试。请确认模拟器或设备的媒体音量已开启。'));
-        this.invalidateCurrentEngine();
-      }, timeout);
+      this.armTimer(timeout);
       try {
         const params: textToSpeech.SpeakParams = {
           requestId: this.requestId,
@@ -327,6 +327,9 @@ export class AudioService {
 
   private finish(error?: Error): void {
     if (this.timer !== -1) { clearTimeout(this.timer); this.timer = -1; }
+    this.paused = false;
+    this.timeoutDeadline = 0;
+    this.remainingTimeout = 0;
     const resolve = this.resolvePlayback;
     const reject = this.rejectPlayback;
     this.resolvePlayback = undefined;
@@ -335,6 +338,72 @@ export class AudioService {
     this.onPlaybackStarted = undefined;
     this.backgroundRequest = false;
     if (error && reject) { reject(error); } else if (resolve) { resolve(); }
+  }
+
+  private isApi2601Available(): boolean {
+    try {
+      return deviceInfo.apiAvailable('26.0.1');
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  private armTimer(duration: number): void {
+    if (this.timer !== -1) { clearTimeout(this.timer); }
+    const delay = Math.max(5000, duration);
+    this.timeoutDeadline = Date.now() + delay;
+    this.timer = setTimeout(() => {
+      this.finish(new Error('系统语音播放未能完成，请重试。请确认模拟器或设备的媒体音量已开启。'));
+      this.invalidateCurrentEngine();
+    }, delay);
+  }
+
+  isPaused(): boolean { return this.paused; }
+
+  pause(): boolean {
+    if (this.paused || !this.requestId || !this.currentEngine || !this.isApi2601Available()) {
+      return false;
+    }
+    const engine = this.currentEngine;
+    try {
+      if (deviceInfo.apiAvailable('26.0.1') && typeof engine.pause === 'function' && typeof engine.resume === 'function') {
+        engine.pause();
+        this.paused = true;
+        if (this.timer !== -1) {
+          clearTimeout(this.timer);
+          this.timer = -1;
+          this.remainingTimeout = Math.max(5000, this.timeoutDeadline - Date.now());
+        }
+        hilog.info(0x0000, 'CiyingSpeech', 'Playback paused');
+        return true;
+      }
+      return false;
+    } catch (error) {
+      hilog.warn(0x0000, 'CiyingSpeech', 'Pause failed, falling back to stop: %{public}s', (error as Error).message);
+      return false;
+    }
+  }
+
+  resume(): boolean {
+    if (!this.paused || !this.requestId || !this.currentEngine || !this.isApi2601Available()) {
+      return false;
+    }
+    const engine = this.currentEngine;
+    try {
+      if (deviceInfo.apiAvailable('26.0.1')) {
+        this.paused = false;
+        this.armTimer(this.remainingTimeout || 30000);
+        engine.resume();
+        hilog.info(0x0000, 'CiyingSpeech', 'Playback resumed');
+        return true;
+      }
+      return false;
+    } catch (error) {
+      const cause = this.caughtError('恢复语音播放失败', error as Error);
+      this.finish(cause);
+      this.invalidateCurrentEngine();
+      return false;
+    }
   }
 
   stop(): void {

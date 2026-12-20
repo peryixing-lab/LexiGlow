@@ -27,7 +27,8 @@ export class LiveStudyService {
 
   private async available(): Promise<boolean> {
     if (!TIMER_ENTITLEMENT_APPROVED || !canIUse('SystemCapability.LiveView.LiveViewService')) { return false; }
-    return liveViewManager.isLiveViewEnabled();
+    try { return await liveViewManager.isLiveViewEnabled(); }
+    catch (error) { return false; }
   }
 
   private enqueue(operation: () => Promise<boolean>): Promise<boolean> {
@@ -36,6 +37,7 @@ export class LiveStudyService {
     return result;
   }
 
+  /** @throws { BusinessError } The queued operation handles a missing launch agent. */
   private async build(state: StudyLiveState, ended: boolean): Promise<liveViewManager.LiveView> {
     const duration = Math.max(15000, Math.min(28800000, state.durationMs));
     const remaining = Math.max(0, duration - Math.max(0, Date.now() - state.startedAt));

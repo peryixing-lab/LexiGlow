@@ -8,6 +8,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 
 @ComponentV2
 export struct LearnedWordsPage {
+  @Param visible: boolean = true;
   @Event onOpenWord: (id: number, bookId: string) => void = () => {};
   @Event onChallenge: () => void = () => {};
   @Param topInset: number = 0;
@@ -26,11 +27,21 @@ export struct LearnedWordsPage {
   private requestVersion: number = 0;
   private searchTimer: number = -1;
 
-  aboutToAppear(): void { this.initialize(); }
+  aboutToAppear(): void { if (this.visible) { this.initialize(); } }
 
   aboutToDisappear(): void {
     this.requestVersion++;
     if (this.searchTimer >= 0) { clearTimeout(this.searchTimer); }
+  }
+
+  @Monitor('visible')
+  onVisibleChange(): void {
+    if (this.visible) { this.initialize(); }
+    else {
+      this.requestVersion++;
+      this.loading = false;
+      if (this.searchTimer >= 0) { clearTimeout(this.searchTimer); this.searchTimer = -1; }
+    }
   }
 
   private async initialize(): Promise<void> {

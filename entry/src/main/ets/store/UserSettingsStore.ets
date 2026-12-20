@@ -1,3 +1,4 @@
+import { DatabaseRows } from '../repository/DatabaseRows';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { UserSettings } from '../model/AppModels';
@@ -29,14 +30,22 @@ export class UserSettingsStore {
 
   async initialize(context: common.Context, database?: DatabaseManager): Promise<void> {
     this.database = database;
-    this.store = await preferences.getPreferences(context, { name: 'ciying_settings' });
-    let raw = await this.store.get('settings', '');
+    let raw: preferences.ValueType = '';
     let migrated = false;
     if (database) {
-      const rows = await database.getStore().querySql("SELECT value FROM app_meta WHERE key='user_settings'");
+      const rows = await DatabaseRows.query(database.getStore(), "SELECT value FROM app_meta WHERE key='user_settings'");
       try {
         if (rows.goToFirstRow()) { raw = rows.getString(0); migrated = true; }
       } finally { rows.close(); }
+    }
+    // Once migrated, an unavailable legacy Preferences file must not block the database.
+    if (!migrated) {
+      try {
+        this.store = await preferences.getPreferences(context, { name: 'ciying_settings' });
+        raw = await this.store.get('settings', '');
+      } catch (error) {
+        throw new Error('无法读取本机学习偏好，请稍后重试');
+      }
     }
     let needsPronunciationMigration: boolean = false;
     if (typeof raw === 'string' && raw.length > 0) {
@@ -63,18 +72,21 @@ export class UserSettingsStore {
   async save(value: UserSettings): Promise<void> {
     const next = copySettings(value);
     this.validate(next);
-    if (!this.store) {
-      throw new Error('学习偏好尚未初始化');
-    }
     if (this.database) {
       // The same RDB transaction can commit settings together with a restored learning backup.
       await this.database.transaction(async (store: DatabaseTransaction) => {
         await store.executeSql("INSERT OR REPLACE INTO app_meta(key,value) VALUES('user_settings',?)",
           [JSON.stringify(next)]);
       });
+    } else if (this.store) {
+      try {
+        await this.store.put('settings', JSON.stringify(next));
+        await this.store.flush();
+      } catch (error) {
+        throw new Error('学习偏好未能保存，请稍后重试');
+      }
     } else {
-      await this.store.put('settings', JSON.stringify(next));
-      await this.store.flush();
+      throw new Error('学习偏好尚未初始化');
     }
     this.current = next;
   }

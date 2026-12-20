@@ -27,7 +27,8 @@ export class PronunciationPresenter {
       if (!current()) { return; }
       const message = (error as Error).message || '单词朗读失败，请稍后点击发音按钮重试。';
       update('error', message);
-      ui.getPromptAction().showToast({ message: message, duration: 3000 });
+      try { ui.getPromptAction().showToast({ message: message, duration: 3000 }); }
+      catch (_) { console.warn('词萤提示未显示，当前窗口可能已关闭'); }
     } finally {
       if (version === this.requestVersion) { this.pendingUpdate = undefined; }
     }

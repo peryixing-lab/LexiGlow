@@ -127,7 +127,9 @@ export struct AlphabetWordList {
               .width('100%').padding({ top: 10, bottom: 12 })
           }
         }
-      }.layoutWeight(1).height(LayoutPolicy.matchParent).cachedCount(3).scrollBar(BarState.Auto)
+      // Reserve the 30vp alphabet strip and its 4vp gap before the virtual list measures its rows.
+      }.width(this.rowCount > 0 ? 'calc(100% - 34vp)' : '100%')
+        .height(LayoutPolicy.matchParent).cachedCount(3).scrollBar(BarState.Auto)
         .contentStartOffset(this.contentStartOffset).contentEndOffset(this.contentEndOffset)
         .onAppear(() => { this.listMounted = true; }).onDisAppear(() => { this.listMounted = false; })
         .onScrollIndex((start: number, _end: number, _center: number) => { this.syncLetter(start); })
@@ -138,7 +140,7 @@ export struct AlphabetWordList {
             .selected(this.selectedLetter).itemSize(20).font({ size: 11, weight: FontWeight.Medium })
             .color($r('app.color.text_secondary')).selectedColor($r('app.color.text_primary'))
             .selectedBackgroundColor($r('app.color.glow')).popupColor($r('app.color.text_primary'))
-            .popupBackground($r('app.color.surface')).usingPopup(true).autoCollapse(true)
+            .usingPopup(true).autoCollapse(true)
             .alignStyle(IndexerAlign.Right).height('92%').onSelect((index: number) => { this.jumpTo(index); })
             .accessibilityText('A 至 Z 单词快速定位，滑动或点按字母跳转')
         }.width(30).height('100%').justifyContent(FlexAlign.Center)

@@ -7,9 +7,13 @@ export default class WordShareAbility extends ShareExtensionAbility {
 
   onSessionCreate(want: Want, session: UIExtensionContentSession): void {
     this.sessions.push(session);
-    this.prepare(want, session);
+    this.prepare(want, session).catch(() => {
+      this.onSessionDestroy(session);
+      console.warn('词萤暂时无法打开分享预览');
+    });
   }
 
+  /** @throws { BusinessError } A closed extension session may reject loading the preview. */
   private async prepare(want: Want, session: UIExtensionContentSession): Promise<void> {
     const resolved = await LexiNoteBridgeService.resolveSharedWant(want);
     if (this.sessions.indexOf(session) < 0) { return; }
@@ -17,7 +21,7 @@ export default class WordShareAbility extends ShareExtensionAbility {
     storage.setOrCreate('sharedTitle', resolved.title);
     storage.setOrCreate('sharedText', resolved.body);
     storage.setOrCreate('shareSession', session);
-    session.loadContent('pages/SharedWordPage', storage);
+    await session.loadContent('pages/SharedWordPage', storage);
   }
 
   onSessionDestroy(session: UIExtensionContentSession): void {

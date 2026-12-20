@@ -1,9 +1,11 @@
-import { ExperienceRepository } from './ExperienceRepository';
+import { DatabaseRows } from './DatabaseRows';
+import { restoreLearningBackup } from './LearningRestore';
+import { migrateAdaptiveMetrics, migrateLearningSemantics } from './LearningMigrations';
+import { readDay, readPlan, readProgress, readRecord, readWord, wordIdentities, writeSession } from './LearningRows';
 import { relationalStore } from '@kit.ArkData';
 import { ConfusingWord, GlowRecord, PracticeResult, WordEnrichment, WordRelation, DailyPlan, DaySummary, DictionaryBook, DictionaryCatalog, LearnedDate, LearnedWord, ReviewRecord, ReviewResult,
   DataExport, MasteredWord, MistakeWord, ReviewUndo, Statistics, StudyItem, StudySession, Word, WordBook, WordProgress } from '../model/AppModels';
 import { dateKey, dayStart, shiftedDate, weekStart } from '../utils/TimeUtils';
-import { strengthAfterResult } from '../utils/MemoryUtils';
 import { CONFUSING_SEEDS, ENRICHMENT_SEEDS } from '../utils/WordEnrichmentSeeds';
 import { DatabaseManager, DatabaseTransaction } from './DatabaseManager';
 import { LookupDictionaryPack } from '../model/LookupDictionaryModels';
@@ -20,7 +22,7 @@ export class LearningRepository {
   }
 
   async scalar(sql: string, args: relationalStore.ValueType[] = []): Promise<number> {
-    const rows = await this.store().querySql(sql, args);
+    const rows = await DatabaseRows.query(this.store(), sql, args);
     try {
       return rows.goToFirstRow() ? rows.getDouble(0) : 0;
     } finally {
@@ -59,119 +61,8 @@ export class LearningRepository {
     });
   }
 
-  /** Restore the product-plan strength rules and totals without changing the saved schedule. */
-  async migrateLearningSemantics(): Promise<void> {
-    await this.database.transaction(async (store: DatabaseTransaction) => {
-      const versionRows = await store.querySql("SELECT value FROM app_meta WHERE key='learning_semantics_version'");
-      let migrated = false;
-      try {
-        migrated = versionRows.goToFirstRow() && Number(versionRows.getString(0)) >= 2;
-      } finally {
-        versionRows.close();
-      }
-      if (migrated) {
-        return;
-      }
-
-      const records: ReviewRecord[] = [];
-      const rows = await store.querySql('SELECT * FROM review_record ORDER BY id ASC');
-      try {
-        while (rows.goToNextRow()) {
-          records.push(this.readRecord(rows));
-        }
-      } finally {
-        rows.close();
-      }
-
-      const progress: WordProgress[] = [];
-      const progressRows = await store.querySql('SELECT * FROM word_progress');
-      try {
-        while (progressRows.goToNextRow()) {
-          progress.push(this.readProgress(progressRows));
-        }
-      } finally {
-        progressRows.close();
-      }
-
-      // A partial or inconsistent history cannot reconstruct the current strength safely.
-      const recordCounts = new Map<number, number>();
-      const originalStrengths = new Map<number, number>();
-      const brokenWords = new Set<number>();
-      for (const record of records) {
-        // A newer +8 response-time event must never be replayed under the legacy +12 rule.
-        if (record.result === ReviewResult.KNOW && record.responseMs > 4000 &&
-          record.nextStrength === Math.min(100, record.previousStrength + 8)) {
-          brokenWords.add(record.wordId);
-        }
-        const previousStrength = originalStrengths.get(record.wordId);
-        const validResult = record.result === ReviewResult.FORGET || record.result === ReviewResult.FUZZY ||
-          record.result === ReviewResult.KNOW;
-        let validTransition = false;
-        if (validResult) {
-          const plannedStrength = strengthAfterResult(record.previousStrength, record.result);
-          const legacyStrength = record.result === ReviewResult.KNOW ?
-            Math.min(100, Math.max(50, record.previousStrength + 12)) :
-            (record.result === ReviewResult.FUZZY ? Math.min(100, Math.max(25, record.previousStrength + 5)) :
-              Math.max(0, record.previousStrength - 20));
-          validTransition = record.nextStrength === plannedStrength || record.nextStrength === legacyStrength;
-        }
-        if (!validTransition || record.previousStrength < 0 || record.previousStrength > 100 ||
-          record.nextStrength < 0 || record.nextStrength > 100 ||
-          (previousStrength === undefined ? record.previousStrength !== 0 :
-            record.previousStrength !== previousStrength)) {
-          brokenWords.add(record.wordId);
-        }
-        recordCounts.set(record.wordId, (recordCounts.get(record.wordId) || 0) + 1);
-        originalStrengths.set(record.wordId, record.nextStrength);
-      }
-      const validWords = new Set<number>();
-      for (const saved of progress) {
-        const recordCount = recordCounts.get(saved.wordId);
-        if (recordCount !== undefined && recordCount === saved.reviewCount &&
-          !brokenWords.has(saved.wordId) && originalStrengths.get(saved.wordId) === saved.strength) {
-          validWords.add(saved.wordId);
-        }
-      }
-
-      const strengths = new Map<number, number>();
-      const firstMasteredAt = new Map<number, number>();
-      for (const record of records) {
-        if (!validWords.has(record.wordId)) {
-          continue;
-        }
-        const saved = strengths.get(record.wordId);
-        const previousStrength = saved === undefined ? record.previousStrength : saved;
-        const nextStrength = strengthAfterResult(previousStrength, record.result);
-        if (record.previousStrength !== previousStrength || record.nextStrength !== nextStrength) {
-          await store.executeSql('UPDATE review_record SET previous_strength=?,next_strength=? WHERE id=?',
-            [previousStrength, nextStrength, record.id]);
-        }
-        strengths.set(record.wordId, nextStrength);
-        if (nextStrength >= 75 && !firstMasteredAt.has(record.wordId)) {
-          firstMasteredAt.set(record.wordId, record.reviewAt);
-        }
-      }
-      for (const saved of progress) {
-        const strength = strengths.get(saved.wordId);
-        if (strength !== undefined && saved.strength !== strength) {
-          await store.executeSql('UPDATE word_progress SET strength=? WHERE word_id=?', [strength, saved.wordId]);
-        }
-      }
-      // The floor-based version could create an early or entirely incorrect mastery event.
-      // Complete histories let us replace its date exactly, or remove a mastery never earned.
-      for (const wordId of validWords.keys()) {
-        const masteredAt = firstMasteredAt.get(wordId);
-        if (masteredAt !== undefined) {
-          await store.executeSql('INSERT INTO mastered_word(word_id,first_mastered_at) VALUES(?,?) ON CONFLICT(word_id) DO UPDATE SET first_mastered_at=excluded.first_mastered_at',
-            [wordId, masteredAt]);
-        } else {
-          await store.executeSql('DELETE FROM mastered_word WHERE word_id=?', [wordId]);
-        }
-      }
-      await store.executeSql('UPDATE daily_summary SET total_count=new_count+review_count');
-      await store.executeSql('INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)',
-        ['learning_semantics_version', '2']);
-    });
+  migrateLearningSemantics(): Promise<void> {
+    return migrateLearningSemantics(this.database);
   }
 
   async importCatalog(catalog: DictionaryCatalog): Promise<void> {
@@ -207,7 +98,7 @@ export class LearningRepository {
     await this.database.transaction(async (store: DatabaseTransaction) => {
       await store.executeSql('INSERT INTO word_book(id,name,category,description) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, category=excluded.category, description=excluded.description',
         [book.id, book.name, book.category, book.description]);
-      let identities = await this.wordIdentities(store);
+      let identities = await wordIdentities(store);
       const pending = new Set<string>();
       let wordBatch: relationalStore.ValuesBucket[] = [];
       for (const word of book.words) {
@@ -228,7 +119,7 @@ export class LearningRepository {
       if (wordBatch.length > 0) {
         await store.batchInsert('word', wordBatch);
       }
-      identities = await this.wordIdentities(store);
+      identities = await wordIdentities(store);
       const existing = new Set<number>();
       const rows = await store.querySql('SELECT word_id FROM word_book_item WHERE book_id=?', [book.id]);
       try {
@@ -273,31 +164,18 @@ export class LearningRepository {
     return count;
   }
 
-  private async wordIdentities(store: DatabaseTransaction): Promise<Map<string, number>> {
-    const identities = new Map<string, number>();
-    const rows = await store.querySql('SELECT id,word FROM word');
-    try {
-      while (rows.goToNextRow()) {
-        identities.set(rows.getString(1).trim().toLowerCase(), rows.getLong(0));
-      }
-    } finally {
-      rows.close();
-    }
-    return identities;
-  }
-
   async getBooks(): Promise<WordBook[]> {
-    const rows = await this.store().querySql('SELECT b.*, COUNT(i.word_id) AS total_count, SUM(CASE WHEN p.review_count>0 THEN 1 ELSE 0 END) AS learned_count FROM word_book b LEFT JOIN word_book_item i ON b.id=i.book_id LEFT JOIN word_progress p ON i.word_id=p.word_id GROUP BY b.id ORDER BY b.rowid');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT b.*, COUNT(i.word_id) AS total_count, SUM(CASE WHEN p.review_count>0 THEN 1 ELSE 0 END) AS learned_count FROM word_book b LEFT JOIN word_book_item i ON b.id=i.book_id LEFT JOIN word_progress p ON i.word_id=p.word_id GROUP BY b.id ORDER BY b.rowid');
     const books: WordBook[] = [];
     try {
       while (rows.goToNextRow()) {
         const book = new WordBook();
-        book.id = rows.getString(rows.getColumnIndex('id'));
-        book.name = rows.getString(rows.getColumnIndex('name'));
-        book.category = rows.getString(rows.getColumnIndex('category'));
-        book.description = rows.getString(rows.getColumnIndex('description'));
-        book.totalCount = rows.getLong(rows.getColumnIndex('total_count'));
-        book.learnedCount = rows.getLong(rows.getColumnIndex('learned_count'));
+        book.id = rows.getString('id');
+        book.name = rows.getString('name');
+        book.category = rows.getString('category');
+        book.description = rows.getString('description');
+        book.totalCount = rows.getLong('total_count');
+        book.learnedCount = rows.getLong('learned_count');
         books.push(book);
       }
     } finally {
@@ -306,31 +184,16 @@ export class LearningRepository {
     return books;
   }
 
-  private readWord(rows: relationalStore.ResultSet): Word {
-    const word = new Word();
-    word.id = rows.getLong(rows.getColumnIndex('id'));
-    word.word = rows.getString(rows.getColumnIndex('word'));
-    word.phonetic = rows.getString(rows.getColumnIndex('phonetic'));
-    word.meaning = rows.getString(rows.getColumnIndex('meaning'));
-    word.example = rows.getString(rows.getColumnIndex('example'));
-    word.translation = rows.getString(rows.getColumnIndex('translation'));
-    const sourceColumn = rows.columnNames.indexOf('source_book_id');
-    if (sourceColumn >= 0) {
-      word.sourceBookId = rows.getString(sourceColumn);
-    }
-    return word;
-  }
-
   private scopedWordColumns(): string {
     return "w.id,COALESCE(i.override_word,w.word) AS word,COALESCE(i.override_phonetic,w.phonetic) AS phonetic,COALESCE(i.override_meaning,w.meaning) AS meaning,COALESCE(i.override_example,w.example) AS example,COALESCE(i.override_translation,w.translation) AS translation,COALESCE(i.book_id,'') AS source_book_id";
   }
 
   async queryWords(sql: string, args: relationalStore.ValueType[] = []): Promise<Word[]> {
-    const rows = await this.store().querySql(sql, args);
+    const rows = await DatabaseRows.query(this.store(), sql, args);
     const words: Word[] = [];
     try {
       while (rows.goToNextRow()) {
-        words.push(this.readWord(rows));
+        words.push(readWord(rows));
       }
     } finally {
       rows.close();
@@ -376,7 +239,7 @@ export class LearningRepository {
 
   /** Only the first new-word record establishes a learning date; later reviews never move it. */
   async getLearnedDates(): Promise<LearnedDate[]> {
-    const rows = await this.store().querySql(`SELECT COALESCE(f.first_learned_at,0) AS first_learned_at FROM word w JOIN word_progress p ON w.id=p.word_id ${this.learnedHistoryJoin()} WHERE p.review_count>0`);
+    const rows = await DatabaseRows.query(this.store(), `SELECT COALESCE(f.first_learned_at,0) AS first_learned_at FROM word w JOIN word_progress p ON w.id=p.word_id ${this.learnedHistoryJoin()} WHERE p.review_count>0`);
     const grouped = new Map<string, number>();
     try {
       while (rows.goToNextRow()) {
@@ -459,16 +322,16 @@ export class LearningRepository {
     sql += ' ORDER BY first_learned_at DESC,w.id DESC LIMIT ? OFFSET ?';
     args.push(pageSize);
     args.push(pageOffset);
-    const rows = await this.store().querySql(sql, args);
+    const rows = await DatabaseRows.query(this.store(), sql, args);
     const learned: LearnedWord[] = [];
     try {
       while (rows.goToNextRow()) {
         const item = new LearnedWord();
-        item.word = this.readWord(rows);
-        const firstLearnedAt = rows.getDouble(rows.getColumnIndex('first_learned_at'));
+        item.word = readWord(rows);
+        const firstLearnedAt = rows.getDouble('first_learned_at');
         item.firstLearnedAt = Number.isFinite(firstLearnedAt) && firstLearnedAt > 0 &&
           firstLearnedAt <= 8640000000000000 ? firstLearnedAt : 0;
-        item.strength = rows.getLong(rows.getColumnIndex('strength'));
+        item.strength = rows.getLong('strength');
         learned.push(item);
       }
     } finally {
@@ -581,29 +444,11 @@ export class LearningRepository {
     return this.scalar('SELECT COUNT(*) FROM word_progress WHERE review_count>0 AND next_review_at<=?', [now]);
   }
 
-  private readProgress(rows: relationalStore.ResultSet): WordProgress {
-    const progress = new WordProgress();
-    progress.wordId = rows.getLong(rows.getColumnIndex('word_id'));
-    progress.strength = rows.getLong(rows.getColumnIndex('strength'));
-    progress.level = rows.getLong(rows.getColumnIndex('level'));
-    progress.nextReviewAt = rows.getLong(rows.getColumnIndex('next_review_at'));
-    progress.lastReviewAt = rows.getLong(rows.getColumnIndex('last_review_at'));
-    progress.reviewCount = rows.getLong(rows.getColumnIndex('review_count'));
-    progress.wrongCount = rows.getLong(rows.getColumnIndex('wrong_count'));
-    progress.favorite = rows.getLong(rows.getColumnIndex('favorite')) === 1;
-    progress.isNewWord = rows.getLong(rows.getColumnIndex('is_new_word')) === 1;
-    progress.hesitationCount = rows.getLong(rows.getColumnIndex('hesitation_count'));
-    progress.lastResponseMs = rows.getLong(rows.getColumnIndex('last_response_ms'));
-    progress.consecutiveFailures = rows.getLong(rows.getColumnIndex('consecutive_failures'));
-    progress.consecutiveKnown = rows.getLong(rows.getColumnIndex('consecutive_known'));
-    return progress;
-  }
-
   async getProgress(id: number): Promise<WordProgress> {
-    const rows = await this.store().querySql('SELECT * FROM word_progress WHERE word_id=?', [id]);
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM word_progress WHERE word_id=?', [id]);
     try {
       if (rows.goToFirstRow()) {
-        return this.readProgress(rows);
+        return readProgress(rows);
       }
     } finally {
       rows.close();
@@ -622,27 +467,12 @@ export class LearningRepository {
     });
   }
 
-  private readRecord(rows: relationalStore.ResultSet): ReviewRecord {
-    const record = new ReviewRecord();
-    record.itemType = rows.getString(rows.getColumnIndex('item_type'));
-    record.id = rows.getLong(rows.getColumnIndex('id'));
-    record.wordId = rows.getLong(rows.getColumnIndex('word_id'));
-    record.result = rows.getLong(rows.getColumnIndex('result'));
-    record.reviewAt = rows.getLong(rows.getColumnIndex('review_at'));
-    record.responseMs = rows.getLong(rows.getColumnIndex('response_ms'));
-    record.previousLevel = rows.getLong(rows.getColumnIndex('previous_level'));
-    record.nextLevel = rows.getLong(rows.getColumnIndex('next_level'));
-    record.previousStrength = rows.getLong(rows.getColumnIndex('previous_strength'));
-    record.nextStrength = rows.getLong(rows.getColumnIndex('next_strength'));
-    return record;
-  }
-
   async getHistory(id: number): Promise<ReviewRecord[]> {
-    const rows = await this.store().querySql('SELECT * FROM review_record WHERE word_id=? ORDER BY review_at DESC,id DESC LIMIT 5', [id]);
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM review_record WHERE word_id=? ORDER BY review_at DESC,id DESC LIMIT 5', [id]);
     const records: ReviewRecord[] = [];
     try {
       while (rows.goToNextRow()) {
-        records.push(this.readRecord(rows));
+        records.push(readRecord(rows));
       }
     } finally {
       rows.close();
@@ -651,25 +481,12 @@ export class LearningRepository {
   }
 
   async getPlan(date: string): Promise<DailyPlan | undefined> {
-    const rows = await this.store().querySql('SELECT * FROM daily_plan WHERE date=?', [date]);
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM daily_plan WHERE date=?', [date]);
     try {
-      return rows.goToFirstRow() ? this.readPlan(rows) : undefined;
+      return rows.goToFirstRow() ? readPlan(rows) : undefined;
     } finally {
       rows.close();
     }
-  }
-
-  private readPlan(rows: relationalStore.ResultSet): DailyPlan {
-    const plan = new DailyPlan();
-    plan.date = rows.getString(rows.getColumnIndex('date'));
-    plan.newTarget = rows.getLong(rows.getColumnIndex('new_target'));
-    plan.reviewTarget = rows.getLong(rows.getColumnIndex('review_target'));
-    plan.newDone = rows.getLong(rows.getColumnIndex('new_done'));
-    plan.reviewDone = rows.getLong(rows.getColumnIndex('review_done'));
-    plan.estimatedMinutes = rows.getLong(rows.getColumnIndex('estimated_minutes'));
-    plan.budget = rows.getString(rows.getColumnIndex('budget'));
-    plan.backlogCount = rows.getLong(rows.getColumnIndex('backlog_count'));
-    return plan;
   }
 
   async savePlan(plan: DailyPlan): Promise<void> {
@@ -680,26 +497,29 @@ export class LearningRepository {
   }
 
   async loadSession(): Promise<StudySession> {
-    const rows = await this.store().querySql('SELECT payload FROM study_session WHERE id=1');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT payload FROM study_session WHERE id=1');
+    let payload: string;
     try {
-      if (rows.goToFirstRow()) {
-        const session = JSON.parse(rows.getString(0)) as StudySession;
-        if (Array.isArray(session.items) && Number.isInteger(session.index) && session.index >= 0 &&
-          session.index <= session.items.length && session.items.length <= 250 &&
-          Number.isInteger(session.completed) && session.completed === session.index &&
-          Number.isFinite(session.startedAt) && typeof session.mode === 'string' &&
-          session.items.every((item: StudyItem) => item !== null && typeof item === 'object' &&
-            item.word !== null && typeof item.word === 'object' && Number.isInteger(item.word.id) &&
-            item.word.id > 0 && typeof item.word.word === 'string' && typeof item.word.phonetic === 'string' &&
-            typeof item.word.meaning === 'string' && typeof item.word.example === 'string' &&
-            typeof item.word.translation === 'string' && ['new', 'review'].indexOf(item.type) >= 0)) {
-          return session;
-        }
-      }
-    } catch (_) {
-      // An invalid interrupted session cannot erase the committed progress or records.
+      if (!rows.goToFirstRow()) { return new StudySession(); }
+      payload = rows.getString(0);
     } finally {
       rows.close();
+    }
+    try {
+      const session = JSON.parse(payload) as StudySession;
+      if (Array.isArray(session.items) && Number.isInteger(session.index) && session.index >= 0 &&
+        session.index <= session.items.length && session.items.length <= 250 &&
+        Number.isInteger(session.completed) && session.completed === session.index &&
+        Number.isFinite(session.startedAt) && typeof session.mode === 'string' &&
+        session.items.every((item: StudyItem) => item !== null && typeof item === 'object' &&
+          item.word !== null && typeof item.word === 'object' && Number.isInteger(item.word.id) &&
+          item.word.id > 0 && typeof item.word.word === 'string' && typeof item.word.phonetic === 'string' &&
+          typeof item.word.meaning === 'string' && typeof item.word.example === 'string' &&
+          typeof item.word.translation === 'string' && ['new', 'review'].indexOf(item.type) >= 0)) {
+        return session;
+      }
+    } catch (_) {
+      // Only an invalid payload is recoverable. A failed database read must reach the caller.
     }
     return new StudySession();
   }
@@ -707,12 +527,8 @@ export class LearningRepository {
   async saveSession(session: StudySession): Promise<void> {
     await this.database.transaction(async (store: DatabaseTransaction) => {
       await store.executeSql('DELETE FROM review_undo');
-      await this.writeSession(store, session);
+      await writeSession(store, session);
     });
-  }
-
-  private async writeSession(store: DatabaseTransaction, session: StudySession): Promise<void> {
-    await store.executeSql('INSERT OR REPLACE INTO study_session(id,payload) VALUES(1,?)', [JSON.stringify(session)]);
   }
 
   /** Answer and resume cursor are one durable unit, preventing repeats after an interrupted save. */
@@ -725,13 +541,13 @@ export class LearningRepository {
       const undo = new ReviewUndo();
       undo.wordId = next.wordId; undo.date = date; undo.glowDate = shiftedDate(now, -1);
       const oldProgress = await store.querySql('SELECT * FROM word_progress WHERE word_id=?', [next.wordId]);
-      try { if (oldProgress.goToFirstRow()) { undo.progress = this.readProgress(oldProgress); } }
+      try { if (oldProgress.goToFirstRow()) { undo.progress = readProgress(oldProgress); } }
       finally { oldProgress.close(); }
       const oldPlan = await store.querySql('SELECT * FROM daily_plan WHERE date=?', [date]);
-      try { if (oldPlan.goToFirstRow()) { undo.plan = this.readPlan(oldPlan); } }
+      try { if (oldPlan.goToFirstRow()) { undo.plan = readPlan(oldPlan); } }
       finally { oldPlan.close(); }
       const oldDay = await store.querySql('SELECT * FROM daily_summary WHERE date=?', [date]);
-      try { if (oldDay.goToFirstRow()) { undo.day = this.readDay(oldDay); } }
+      try { if (oldDay.goToFirstRow()) { undo.day = readDay(oldDay); } }
       finally { oldDay.close(); }
       const oldMastered = await store.querySql('SELECT 1 FROM mastered_word WHERE word_id=?', [next.wordId]);
       try { undo.mastered = oldMastered.goToFirstRow(); } finally { oldMastered.close(); }
@@ -770,7 +586,7 @@ export class LearningRepository {
       await store.executeSql('INSERT INTO daily_summary(date,new_count,review_count,known_count,total_count,duration_ms) VALUES(?,?,?,?,1,?) ON CONFLICT(date) DO UPDATE SET new_count=new_count+excluded.new_count,review_count=review_count+excluded.review_count,known_count=known_count+excluded.known_count,total_count=total_count+1,duration_ms=duration_ms+excluded.duration_ms',
         [date, isNew ? 1 : 0, isNew ? 0 : 1, !isNew && result === ReviewResult.KNOW ? 1 : 0, duration]);
       await this.restoreYesterdayGlow(store, now, extraNewGoal);
-      await this.writeSession(store, session);
+      await writeSession(store, session);
       await store.executeSql('INSERT OR REPLACE INTO review_undo(id,payload) VALUES(1,?)', [JSON.stringify(undo)]);
     });
   }
@@ -812,7 +628,7 @@ export class LearningRepository {
         const g = undo.glow;
         await store.executeSql('INSERT INTO daily_glow(date,earned_on,reason) VALUES(?,?,?)',[g.date,g.earnedOn,g.reason]);
       }
-      if (undo.sessionExists) { await this.writeSession(store, undo.session); }
+      if (undo.sessionExists) { await writeSession(store, undo.session); }
       else { await store.executeSql('DELETE FROM study_session'); }
       await store.executeSql('DELETE FROM review_undo');
       restored = undo.session;
@@ -821,37 +637,26 @@ export class LearningRepository {
   }
 
   async getMistakes(offset: number = 0, limit: number = 50): Promise<MistakeWord[]> {
-    const rows = await this.store().querySql('SELECT w.*,p.wrong_count,p.last_review_at,p.strength FROM word w JOIN word_progress p ON w.id=p.word_id WHERE p.wrong_count>0 AND p.strength<75 ORDER BY p.wrong_count DESC,p.last_review_at DESC,w.id LIMIT ? OFFSET ?',
+    const rows = await DatabaseRows.query(this.store(), 'SELECT w.*,p.wrong_count,p.last_review_at,p.strength FROM word w JOIN word_progress p ON w.id=p.word_id WHERE p.wrong_count>0 AND p.strength<75 ORDER BY p.wrong_count DESC,p.last_review_at DESC,w.id LIMIT ? OFFSET ?',
       [Math.max(1,Math.min(50,Math.floor(limit))),Math.max(0,Math.floor(offset))]);
     const result: MistakeWord[] = [];
     try {
       while (rows.goToNextRow()) {
-        const item = new MistakeWord(); item.word = this.readWord(rows);
-        item.wrongCount = rows.getLong(rows.getColumnIndex('wrong_count'));
-        item.lastReviewAt = rows.getLong(rows.getColumnIndex('last_review_at'));
-        item.strength = rows.getLong(rows.getColumnIndex('strength')); result.push(item);
+        const item = new MistakeWord(); item.word = readWord(rows);
+        item.wrongCount = rows.getLong('wrong_count');
+        item.lastReviewAt = rows.getLong('last_review_at');
+        item.strength = rows.getLong('strength'); result.push(item);
       }
     } finally { rows.close(); }
     return result;
   }
 
-  private readDay(rows: relationalStore.ResultSet): DaySummary {
-    const day = new DaySummary();
-    day.date = rows.getString(rows.getColumnIndex('date'));
-    day.newCount = rows.getLong(rows.getColumnIndex('new_count'));
-    day.reviewCount = rows.getLong(rows.getColumnIndex('review_count'));
-    day.knownCount = rows.getLong(rows.getColumnIndex('known_count'));
-    day.totalCount = rows.getLong(rows.getColumnIndex('total_count'));
-    day.durationMs = rows.getLong(rows.getColumnIndex('duration_ms'));
-    return day;
-  }
-
   async getDays(since: string = ''): Promise<DaySummary[]> {
-    const rows = await this.store().querySql('SELECT * FROM daily_summary WHERE date>=? ORDER BY date ASC', [since]);
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM daily_summary WHERE date>=? ORDER BY date ASC', [since]);
     const days: DaySummary[] = [];
     try {
       while (rows.goToNextRow()) {
-        days.push(this.readDay(rows));
+        days.push(readDay(rows));
       }
     } finally {
       rows.close();
@@ -914,15 +719,15 @@ export class LearningRepository {
   }
 
   async allWords(): Promise<Word[]> {
-    const rows = await this.store().querySql('SELECT * FROM word ORDER BY id');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM word ORDER BY id');
     const words: Word[] = [];
-    try { while (rows.goToNextRow()) { words.push(this.readWord(rows)); } }
+    try { while (rows.goToNextRow()) { words.push(readWord(rows)); } }
     finally { rows.close(); }
     return words;
   }
 
   async allMasteredWords(): Promise<MasteredWord[]> {
-    const rows = await this.store().querySql('SELECT word_id,first_mastered_at FROM mastered_word ORDER BY word_id');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT word_id,first_mastered_at FROM mastered_word ORDER BY word_id');
     const result: MasteredWord[] = [];
     try {
       while (rows.goToNextRow()) {
@@ -933,111 +738,16 @@ export class LearningRepository {
     return result;
   }
 
-  private async restoreBatch(store: DatabaseTransaction, table: string,
-    rows: relationalStore.ValuesBucket[]): Promise<void> {
-    for (let offset = 0; offset < rows.length; offset += 500) {
-      await store.batchInsert(table, rows.slice(offset, offset + 500));
-    }
-  }
-
-  /** The entire replacement, including settings, is one durable transaction. */
-  async restoreBackup(backup: DataExport): Promise<number> {
-    let skipped = 0;
-    await this.database.transaction(async (store: DatabaseTransaction) => {
-      const idMap = new Map<number, number>();
-      for (const book of backup.books.filter((book: DictionaryBook) => book.category === 'custom')) {
-        if (!book.id.startsWith('custom_')) { throw new Error('自定义词书编号有误'); }
-        for (const word of book.words) {
-          await store.executeSql('INSERT OR IGNORE INTO word(word,phonetic,meaning,example,translation) VALUES(?,?,?,?,?)',
-            [word.word.trim().toLowerCase(), word.phonetic, word.meaning, word.example, word.translation]);
-        }
-      }
-      const builtinIds = new Set<number>();
-      backup.books.filter((book: DictionaryBook) => book.category !== 'custom').forEach((book: DictionaryBook) => {
-        book.words.forEach((word: Word) => { builtinIds.add(word.id); });
-      });
-      for (const word of backup.words) {
-        if (word.meaning.length > 0 && !builtinIds.has(word.id)) {
-          await store.executeSql('INSERT OR IGNORE INTO word(word,phonetic,meaning,example,translation) VALUES(?,?,?,?,?)',
-            [word.word.trim().toLowerCase(),word.phonetic,word.meaning,word.example,word.translation]);
-        }
-      }
-      const available = await this.wordIdentities(store);
-      for (const word of backup.words) {
-        const localId = available.get(word.word.trim().toLowerCase());
-        if (localId !== undefined) { idMap.set(word.id, localId); }
-        else { skipped++; }
-      }
-      backup.progress = backup.progress.filter((p: WordProgress) => idMap.has(p.wordId));
-      backup.progress.forEach((p: WordProgress) => { p.wordId = idMap.get(p.wordId) || 0; });
-      backup.records = backup.records.filter((r: ReviewRecord) => idMap.has(r.wordId));
-      backup.records.forEach((r: ReviewRecord) => { r.wordId = idMap.get(r.wordId) || 0; });
-      backup.masteredWords = backup.masteredWords.filter((m: MasteredWord) => idMap.has(m.wordId));
-      backup.masteredWords.forEach((m: MasteredWord) => { m.wordId = idMap.get(m.wordId) || 0; });
-      const oldIndex = backup.session.index;
-      backup.session.index = backup.session.items.slice(0, oldIndex).filter((item: StudyItem) => idMap.has(item.word.id)).length;
-      backup.session.completed = backup.session.index;
-      backup.session.items = backup.session.items.filter((item: StudyItem) => idMap.has(item.word.id));
-      backup.session.items.forEach((item: StudyItem) => { item.word.id = idMap.get(item.word.id) || 0; });
-      for (const table of ['review_undo', 'study_session', 'review_record', 'word_progress', 'mastered_word',
-        'daily_plan', 'daily_summary', 'practice_result', 'daily_glow']) {
-        await store.executeSql(`DELETE FROM ${table}`);
-      }
-      await store.executeSql("DELETE FROM word_book_item WHERE book_id IN(SELECT id FROM word_book WHERE category='custom')");
-      await store.executeSql("DELETE FROM word_book WHERE category='custom'");
-      for (const book of backup.books.filter((book: DictionaryBook) => book.category === 'custom')) {
-        await store.executeSql('INSERT INTO word_book(id,name,category,description) VALUES(?,?,?,?)',
-          [book.id, book.name, book.category, book.description]);
-        await this.restoreBatch(store, 'word_book_item', book.words.map((word: Word, index: number): relationalStore.ValuesBucket => {
-          return { book_id: book.id, word_id: idMap.get(word.id) || 0, order_index: index, override_word: word.word,
-            override_phonetic: word.phonetic, override_meaning: word.meaning, override_example: word.example,
-            override_translation: word.translation };
-        }));
-      }
-      await this.restoreBatch(store, 'word_progress', backup.progress.map((p: WordProgress): relationalStore.ValuesBucket => {
-        return { word_id: p.wordId, strength: p.strength, level: p.level, next_review_at: p.nextReviewAt,
-          last_review_at: p.lastReviewAt, review_count: p.reviewCount, wrong_count: p.wrongCount,
-          favorite: p.favorite ? 1 : 0, is_new_word: p.isNewWord ? 1 : 0, hesitation_count: p.hesitationCount,
-          last_response_ms: p.lastResponseMs, consecutive_failures: p.consecutiveFailures, consecutive_known: p.consecutiveKnown };
-      }));
-      await this.restoreBatch(store, 'review_record', backup.records.map((r: ReviewRecord): relationalStore.ValuesBucket => {
-        return { id: r.id, word_id: r.wordId, result: r.result, review_at: r.reviewAt, response_ms: r.responseMs,
-          previous_level: r.previousLevel, next_level: r.nextLevel, previous_strength: r.previousStrength,
-          next_strength: r.nextStrength, item_type: r.itemType };
-      }));
-      await this.restoreBatch(store, 'mastered_word', backup.masteredWords.map((m: MasteredWord): relationalStore.ValuesBucket => {
-        return { word_id: m.wordId, first_mastered_at: m.firstMasteredAt };
-      }));
-      await this.restoreBatch(store, 'daily_plan', backup.plans.map((p: DailyPlan): relationalStore.ValuesBucket => {
-        return { date: p.date, new_target: p.newTarget, review_target: p.reviewTarget, new_done: p.newDone,
-          review_done: p.reviewDone, estimated_minutes: p.estimatedMinutes, budget: p.budget, backlog_count: p.backlogCount };
-      }));
-      await this.restoreBatch(store, 'daily_summary', backup.days.map((d: DaySummary): relationalStore.ValuesBucket => {
-        return { date: d.date, new_count: d.newCount, review_count: d.reviewCount, known_count: d.knownCount,
-          total_count: d.totalCount, duration_ms: d.durationMs };
-      }));
-      await this.restoreBatch(store, 'practice_result', backup.practiceResults.map((p: PracticeResult): relationalStore.ValuesBucket => {
-        return { id: p.id, mode: p.mode, correct_count: p.correct, total_count: p.total,
-          duration_ms: p.durationMs, practiced_at: p.completedAt };
-      }));
-      await this.restoreBatch(store, 'daily_glow', backup.glowRecords.map((g: GlowRecord): relationalStore.ValuesBucket => {
-        return { date: g.date, earned_on: g.earnedOn, reason: g.reason };
-      }));
-      await ExperienceRepository.restore(store, backup, idMap);
-      await this.writeSession(store, backup.session);
-      await store.executeSql("INSERT OR REPLACE INTO app_meta(key,value) VALUES('user_settings',?)", [JSON.stringify(backup.settings)]);
-      await store.executeSql("INSERT OR REPLACE INTO app_meta(key,value) VALUES('learning_semantics_version','2')");
-      await store.executeSql("INSERT OR REPLACE INTO app_meta(key,value) VALUES('adaptive_metrics_version','1')");
-    }, true);
-    return skipped;
+  restoreBackup(backup: DataExport): Promise<number> {
+    return restoreLearningBackup(this.database, backup);
   }
 
   async allProgress(): Promise<WordProgress[]> {
-    const rows = await this.store().querySql('SELECT * FROM word_progress ORDER BY word_id');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM word_progress ORDER BY word_id');
     const progress: WordProgress[] = [];
     try {
       while (rows.goToNextRow()) {
-        progress.push(this.readProgress(rows));
+        progress.push(readProgress(rows));
       }
     } finally {
       rows.close();
@@ -1046,11 +756,11 @@ export class LearningRepository {
   }
 
   async allRecords(): Promise<ReviewRecord[]> {
-    const rows = await this.store().querySql('SELECT * FROM review_record ORDER BY id');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM review_record ORDER BY id');
     const records: ReviewRecord[] = [];
     try {
       while (rows.goToNextRow()) {
-        records.push(this.readRecord(rows));
+        records.push(readRecord(rows));
       }
     } finally {
       rows.close();
@@ -1059,58 +769,19 @@ export class LearningRepository {
   }
 
   async allPlans(): Promise<DailyPlan[]> {
-    const rows = await this.store().querySql('SELECT * FROM daily_plan ORDER BY date');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM daily_plan ORDER BY date');
     const plans: DailyPlan[] = [];
     try {
       while (rows.goToNextRow()) {
-        plans.push(this.readPlan(rows));
+        plans.push(readPlan(rows));
       }
     } finally {
       rows.close();
     }
     return plans;
   }
-  /** Reconstruct only new counters; existing intervals, strength, and raw review records are untouched. */
-  async migrateAdaptiveMetrics(): Promise<void> {
-    await this.database.transaction(async (store: DatabaseTransaction) => {
-      const meta = await store.querySql("SELECT value FROM app_meta WHERE key='adaptive_metrics_version'");
-      let complete = false;
-      try {
-        complete = meta.goToFirstRow() && meta.getString(0) === '1';
-      } finally {
-        meta.close();
-      }
-      if (complete) {
-        return;
-      }
-      const metrics = new Map<number, WordProgress>();
-      const rows = await store.querySql('SELECT word_id,result,response_ms FROM review_record ORDER BY id');
-      try {
-        while (rows.goToNextRow()) {
-          const wordId = rows.getLong(0);
-          const metric = metrics.get(wordId) || new WordProgress();
-          const result = rows.getLong(1);
-          metric.lastResponseMs = Math.max(0, rows.getLong(2));
-          metric.consecutiveKnown = result === ReviewResult.KNOW ? metric.consecutiveKnown + 1 : 0;
-          metric.consecutiveFailures = result === ReviewResult.KNOW ? 0 : metric.consecutiveFailures + 1;
-          if (metric.lastResponseMs > 3500 || metric.consecutiveFailures >= 2) {
-            metric.hesitationCount += 1;
-          }
-          metrics.set(wordId, metric);
-        }
-      } finally {
-        rows.close();
-      }
-      for (const wordId of metrics.keys()) {
-        const metric = metrics.get(wordId);
-        if (!metric) {
-          continue;
-        }
-        await store.executeSql('UPDATE word_progress SET hesitation_count=?,last_response_ms=?,consecutive_failures=?,consecutive_known=? WHERE word_id=?',
-          [metric.hesitationCount, metric.lastResponseMs, metric.consecutiveFailures, metric.consecutiveKnown, wordId]);
-      }
-      await store.executeSql('INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)', ['adaptive_metrics_version', '1']);
-    });
+  migrateAdaptiveMetrics(): Promise<void> {
+    return migrateAdaptiveMetrics(this.database);
   }
 
   async importEnrichmentSeeds(): Promise<void> {
@@ -1133,7 +804,7 @@ export class LearningRepository {
       if (enrichmentVersion === targetVersion) {
         return;
       }
-      const identities = await this.wordIdentities(store);
+      const identities = await wordIdentities(store);
       for (const seed of ENRICHMENT_SEEDS) {
         const wordId = identities.get(seed.word);
         if (wordId === undefined) {
@@ -1169,7 +840,7 @@ export class LearningRepository {
 
   async getWordEnrichment(wordId: number): Promise<WordEnrichment> {
     const enrichment = new WordEnrichment();
-    const rows = await this.store().querySql('SELECT core_meanings,collocations FROM word_enrichment WHERE word_id=?', [wordId]);
+    const rows = await DatabaseRows.query(this.store(), 'SELECT core_meanings,collocations FROM word_enrichment WHERE word_id=?', [wordId]);
     try {
       if (rows.goToFirstRow()) {
         enrichment.coreMeanings = JSON.parse(rows.getString(0)) as string[];
@@ -1179,7 +850,7 @@ export class LearningRepository {
       rows.close();
     }
     let family: string[] = [];
-    const etymology = await this.store().querySql('SELECT root,prefix,suffix,analysis,family_words FROM word_etymology WHERE word_id=?', [wordId]);
+    const etymology = await DatabaseRows.query(this.store(), 'SELECT root,prefix,suffix,analysis,family_words FROM word_etymology WHERE word_id=?', [wordId]);
     try {
       if (etymology.goToFirstRow()) {
         enrichment.root = etymology.getString(0);
@@ -1202,7 +873,7 @@ export class LearningRepository {
         enrichment.familyWords.push(relation);
       }
     }
-    const pairs = await this.store().querySql('SELECT paired_word_id,distinction_note FROM confusing_words WHERE word_id=? ORDER BY paired_word_id', [wordId]);
+    const pairs = await DatabaseRows.query(this.store(), 'SELECT paired_word_id,distinction_note FROM confusing_words WHERE word_id=? ORDER BY paired_word_id', [wordId]);
     const pairedIds: number[] = [];
     const notes: string[] = [];
     try {
@@ -1243,16 +914,16 @@ export class LearningRepository {
 
   async getConstellationWords(limit: number = 120): Promise<LearnedWord[]> {
     const count = Math.max(1, Math.min(120, Math.floor(Number.isFinite(limit) ? limit : 120)));
-    const rows = await this.store().querySql('SELECT w.*,p.strength,p.next_review_at,COALESCE(e.root,\'\') AS family_key,COALESCE(f.first_learned_at,0) AS first_learned_at FROM word w JOIN word_progress p ON w.id=p.word_id LEFT JOIN word_etymology e ON w.id=e.word_id LEFT JOIN (SELECT word_id,MIN(review_at) AS first_learned_at FROM review_record GROUP BY word_id) f ON w.id=f.word_id WHERE p.review_count>0 ORDER BY p.last_review_at DESC,w.id LIMIT ?', [count]);
+    const rows = await DatabaseRows.query(this.store(), 'SELECT w.*,p.strength,p.next_review_at,COALESCE(e.root,\'\') AS family_key,COALESCE(f.first_learned_at,0) AS first_learned_at FROM word w JOIN word_progress p ON w.id=p.word_id LEFT JOIN word_etymology e ON w.id=e.word_id LEFT JOIN (SELECT word_id,MIN(review_at) AS first_learned_at FROM review_record GROUP BY word_id) f ON w.id=f.word_id WHERE p.review_count>0 ORDER BY p.last_review_at DESC,w.id LIMIT ?', [count]);
     const words: LearnedWord[] = [];
     try {
       while (rows.goToNextRow()) {
         const item = new LearnedWord();
-        item.word = this.readWord(rows);
-        item.strength = rows.getLong(rows.getColumnIndex('strength'));
-        item.nextReviewAt = rows.getLong(rows.getColumnIndex('next_review_at'));
-        item.familyKey = rows.getString(rows.getColumnIndex('family_key'));
-        item.firstLearnedAt = rows.getLong(rows.getColumnIndex('first_learned_at'));
+        item.word = readWord(rows);
+        item.strength = rows.getLong('strength');
+        item.nextReviewAt = rows.getLong('next_review_at');
+        item.familyKey = rows.getString('family_key');
+        item.firstLearnedAt = rows.getLong('first_learned_at');
         words.push(item);
       }
     } finally {
@@ -1288,17 +959,17 @@ export class LearningRepository {
 
   async getPracticeResults(limit: number = 10): Promise<PracticeResult[]> {
     const count = Math.max(1, Math.min(100000, Math.floor(Number.isFinite(limit) ? limit : 10)));
-    const rows = await this.store().querySql('SELECT * FROM practice_result ORDER BY practiced_at DESC,id DESC LIMIT ?', [count]);
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM practice_result ORDER BY practiced_at DESC,id DESC LIMIT ?', [count]);
     const results: PracticeResult[] = [];
     try {
       while (rows.goToNextRow()) {
         const result = new PracticeResult();
-        result.id = rows.getLong(rows.getColumnIndex('id'));
-        result.mode = rows.getString(rows.getColumnIndex('mode'));
-        result.correct = rows.getLong(rows.getColumnIndex('correct_count'));
-        result.total = rows.getLong(rows.getColumnIndex('total_count'));
-        result.durationMs = rows.getLong(rows.getColumnIndex('duration_ms'));
-        result.completedAt = rows.getLong(rows.getColumnIndex('practiced_at'));
+        result.id = rows.getLong('id');
+        result.mode = rows.getString('mode');
+        result.correct = rows.getLong('correct_count');
+        result.total = rows.getLong('total_count');
+        result.durationMs = rows.getLong('duration_ms');
+        result.completedAt = rows.getLong('practiced_at');
         results.push(result);
       }
     } finally {
@@ -1339,14 +1010,14 @@ export class LearningRepository {
   }
 
   async getGlowRecords(): Promise<GlowRecord[]> {
-    const rows = await this.store().querySql('SELECT * FROM daily_glow ORDER BY date');
+    const rows = await DatabaseRows.query(this.store(), 'SELECT * FROM daily_glow ORDER BY date');
     const records: GlowRecord[] = [];
     try {
       while (rows.goToNextRow()) {
         const record = new GlowRecord();
-        record.date = rows.getString(rows.getColumnIndex('date'));
-        record.earnedOn = rows.getString(rows.getColumnIndex('earned_on'));
-        record.reason = rows.getString(rows.getColumnIndex('reason'));
+        record.date = rows.getString('date');
+        record.earnedOn = rows.getString('earned_on');
+        record.reason = rows.getString('reason');
         records.push(record);
       }
     } finally {

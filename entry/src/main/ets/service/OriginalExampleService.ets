@@ -33,7 +33,9 @@ export class OriginalExampleService {
   }
 
   private static async read(context: common.Context): Promise<Map<string, OriginalExample>> {
-    const bytes = await context.resourceManager.getRawFileContent('examples/original-examples-v1.json');
+    let bytes: Uint8Array;
+    try { bytes = await context.resourceManager.getRawFileContent('examples/original-examples-v1.json'); }
+    catch (error) { throw new Error('无法读取原创例句资源'); }
     const pack = JSON.parse(util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(bytes)) as OriginalExamplePack;
     if (pack.version !== 1 || !Array.isArray(pack.examples)) { throw new Error('原创例句包格式错误'); }
     const examples = new Map<string, OriginalExample>();

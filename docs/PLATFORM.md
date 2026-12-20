@@ -1,6 +1,6 @@
 # 词萤的 HarmonyOS 平台能力
 
-本工程沿用现有 `26.0.0` SDK 配置，接口以本机 DevEco Studio 随附的 Huawei SDK 类型声明和华为官方文档核对。该 SDK 是项目当前的开发基线；正式发布还应在对应系统版本的真机验证。
+本工程配置 `targetSdkVersion: 26.0.0`、`compatibleSdkVersion: 26.0.0`，接口以本机 DevEco Studio 26.0.1 随附的 `26.0.1.130` Huawei SDK 类型声明和华为官方文档核对。该 SDK 是项目当前的开发基线；正式发布还应在对应系统版本的真机验证。
 
 ## 桌面卡片
 
@@ -67,11 +67,11 @@ DOCX 仅抽取 `word/document.xml` 的正文和表格，保留同一段落多个
 
 导出使用系统保存弹窗写入 JSON 学习备份；`exportBookFile(context, name, words, format)` 将指定词书导出为 JSON、CSV 或 TXT，三种格式可再次导入。CSV 保留引号、逗号和多行例句；TXT 用制表符保存五列，字段内换行变为空格。系统文件选择器返回空数组时按用户取消处理；缺少文件选择器能力的设备可以使用应用里的粘贴导入入口。
 
-学习备份与词书导入分开处理。「我的 → 从备份恢复进度」只读取用户选中的 JSON（上限 50 MB），先校验格式版本、字段、数量和所有单词引用，再展示导出时间、词书与已学数量，明确确认覆盖。错误文件或取消选择不会写入数据库。普通词书入口明确拒绝学习备份，避免误导入成词书。
+学习备份与词书导入分开处理。「我的 → 从备份恢复进度」只读取用户选中的 JSON（上限 20 MB），先校验格式版本、字段、数量和所有单词引用，再展示导出时间、词书与已学数量，明确确认覆盖。错误文件或取消选择不会写入数据库。普通词书入口明确拒绝学习备份，避免误导入成词书。
 
-新导出版本为 3，包含完整单词表、每本词书的内容及顺序、学习进度、回忆记录类型、每日计划与统计、未完成会话、历史掌握时间、拼写成绩、补光记录和学习设置。单次 RDB 事务恢复这些表与 `app_meta.user_settings`，失败回滚；成功后刷新内存、页面和卡片。现有 Preferences 学习设置首次迁入 RDB，以便数据与设置同时提交。系统提醒 ID 保持原存储方式，备份不迁入来源设备的提醒开关、提醒时间或系统通知授权。
+当前导出为 v5 紧凑备份。保留词书元数据、自定义词书内容和顺序、被引用的单词标识和必要的非内置词条。内置词书内容由目标设备提供。备份还包含学习进度、判断记录、每日计划和统计、未完成会话、掌握时间、练习与补光记录、设置、文章和阅读进度、原句目标与回忆成绩、待补充词。单次 RDB 事务恢复这些表与 `app_meta.user_settings`，失败回滚；成功后刷新内存、页面和卡片。现有 Preferences 学习设置首次迁入 RDB，以便数据与设置同时提交。系统提醒 ID 保持原存储方式，备份不迁入来源设备的提醒开关、提醒时间或系统通知授权。
 
-兼容 v1/v2 已有备份；旧格式没有的扩展字段采用兼容默认值。若旧备份中存在没有对应单词内容的孤立进度，不能凭编号猜测词义，恢复会要求在原设备更新后重新导出。
+兼容 v1–v4 已有备份；旧格式没有的扩展字段采用兼容默认值。若旧备份中存在没有对应单词内容的孤立进度，不能凭编号猜测词义，恢复会要求在原设备更新后重新导出。
 
 参考：[DocumentViewPicker 官方 API 与权限说明](https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-file-picker)、[华为 zlib ZIP / Raw Deflate / CRC32 API](https://developer.huawei.com/consumer/cn/doc/harmonyos-references-v5/js-apis-zlib-V5)、[压缩解压缩模块说明](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/archive-overview)。文件读取、写入、关闭、UTF-8 编解码及 XML 解析签名核对本机 Core File Kit、Basic Services Kit 和 ArkTS SDK 类型声明；XML 官方网页本次检索超时，未以第三方实现替代运行时官方 API。
 

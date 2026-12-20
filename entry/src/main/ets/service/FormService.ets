@@ -20,6 +20,7 @@ export class DailyFormData {
 export class FormService {
   private static readonly NAME: string = 'lexiglow_forms';
 
+  /** @throws { BusinessError } The caller can fall back to a default card or retry the update. */
   private static store(context: common.Context): preferences.Preferences {
     // A widget provider can run in a separate process. Reload its tiny shared snapshot.
     preferences.removePreferencesFromCacheSync(context, FormService.NAME);
@@ -49,19 +50,24 @@ export class FormService {
     if (!/^\d+$/.test(formId)) {
       return;
     }
-    const store = FormService.store(context);
-    const ids = FormService.ids(store);
-    if (ids.indexOf(formId) < 0) {
-      ids.push(formId);
-      store.putSync('formIds', JSON.stringify(ids));
-      store.flushSync();
-    }
+    FormService.changeRegistration(context, formId, true);
   }
 
   static remove(context: common.Context, formId: string): void {
-    const store = FormService.store(context);
-    store.putSync('formIds', JSON.stringify(FormService.ids(store).filter((id: string) => id !== formId)));
-    store.flushSync();
+    FormService.changeRegistration(context, formId, false);
+  }
+
+  private static changeRegistration(context: common.Context, formId: string, add: boolean): void {
+    try {
+      const store = FormService.store(context);
+      const ids = FormService.ids(store);
+      if (ids.includes(formId) === add) { return; }
+      if (add) { ids.push(formId); } else { ids.splice(ids.indexOf(formId), 1); }
+      store.putSync('formIds', JSON.stringify(ids));
+      store.flushSync();
+    } catch (error) {
+      console.warn('词萤未能更新卡片编号，将在下次刷新时重新查询系统卡片');
+    }
   }
 
   static binding(context: common.Context): formBindingData.FormBindingData {
@@ -81,10 +87,16 @@ export class FormService {
     data.estimatedMinutes = snapshot.plan.estimatedMinutes;
     data.streak = snapshot.stats.streak;
     data.date = snapshot.plan.date;
-    const store = FormService.store(context);
-    store.putSync('snapshot', JSON.stringify(data));
-    store.flushSync();
-    let ids = FormService.ids(store);
+    let ids: string[] = [];
+    let store: preferences.Preferences | undefined = undefined;
+    try {
+      store = FormService.store(context);
+      ids = FormService.ids(store);
+      store.putSync('snapshot', JSON.stringify(data));
+      store.flushSync();
+    } catch (error) {
+      console.warn('词萤本地卡片快照更新失败，继续刷新已发布的卡片');
+    }
     try {
       // Reconcile with the system after reinstall, migration, or a missed lifecycle callback.
       const running: formInfo.RunningFormInfo[] = await formProvider.getPublishedRunningFormInfos();
@@ -93,9 +105,11 @@ export class FormService {
           ids.push(form.formId);
         }
       });
-      store.putSync('formIds', JSON.stringify(ids));
-      store.flushSync();
-    } catch (_error) {}
+      if (store) {
+        store.putSync('formIds', JSON.stringify(ids));
+        store.flushSync();
+      }
+    } catch (_error) { console.warn('词萤未能同步系统卡片列表'); }
     const binding = formBindingData.createFormBindingData(data);
     for (const id of ids) {
       try {

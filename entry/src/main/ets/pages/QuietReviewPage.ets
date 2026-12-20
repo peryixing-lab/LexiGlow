@@ -124,7 +124,8 @@ export struct QuietReviewPage {
     } catch {
       if (this.active) {
         this.keepScreenOn = false;
-        this.getUIContext().getPromptAction().showToast({ message: '当前窗口暂时无法调整常亮设置。' });
+        try { this.getUIContext().getPromptAction().showToast({ message: '当前窗口暂时无法调整常亮设置。' }); }
+        catch (_) { console.warn('词萤提示未显示，当前窗口可能已关闭'); }
       }
     }
   }

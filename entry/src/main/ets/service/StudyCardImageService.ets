@@ -5,6 +5,7 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 
 /** Snapshot only the visible card; the picker grants access to the selected destination. */
 export class StudyCardImageService {
+  /** @throws { BusinessError } Snapshot, encoding or file writes can fail. The card handles retry. */
   static async save(uiContext: UIContext, componentId: string, date: string): Promise<boolean> {
     let pixelMap: image.PixelMap | undefined = undefined;
     let packer: image.ImagePacker | undefined = undefined;
@@ -12,7 +13,7 @@ export class StudyCardImageService {
     try {
       pixelMap = await uiContext.getComponentSnapshot().get(componentId);
       packer = image.createImagePacker();
-      bytes = await packer.packing(pixelMap, { format: 'image/png', quality: 100 });
+      bytes = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
     } finally {
       try { if (packer) { await packer.release(); } }
       finally { if (pixelMap) { await pixelMap.release(); } }

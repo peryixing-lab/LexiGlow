@@ -10,13 +10,20 @@ export function dashboardUsesColumns(contentWidth: number): boolean {
   return contentWidth >= 720;
 }
 
-/** Large-device primary navigation moves to the title row when it has enough room. */
-export function usesTopNavigation(windowWidth: number, deviceType: string): boolean {
-  return windowWidth >= 840 && (deviceType === 'tablet' || deviceType === '2in1');
+export function usesWorkspace(windowWidth: number, deviceType: string): boolean {
+  return windowWidth >= 720 && (deviceType === 'tablet' || deviceType === '2in1');
 }
 
 export function primaryNavigationRailWidth(windowWidth: number, deviceType: string): number {
-  return windowWidth >= 840 && !usesTopNavigation(windowWidth, deviceType) ? 104 : 0;
+  if (usesWorkspace(windowWidth, deviceType)) {
+    return windowWidth >= 1280 ? 212 : windowWidth >= 1040 ? 192 : 80;
+  }
+  return windowWidth >= 840 ? 104 : 0;
+}
+
+// Study destinations occupy the whole window, including the space used by the primary rail.
+export function usesSplitStudy(width: number, height: number, deviceType: string): boolean {
+  return usesWorkspace(width, deviceType) && width >= 840 && height >= 460;
 }
 
 export function pageHorizontalPadding(width: number): number {

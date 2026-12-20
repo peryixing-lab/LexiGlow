@@ -1,6 +1,10 @@
 # 词萤实现与验收说明
 
-2026-10-10 新增V2核心功能已集成。详细需求合并、华为依据、验证结果和受限能力见 [V2实施记录](UPGRADE_V2_IMPLEMENTATION.md)。下方V1说明保留为历史基线，最新反应时调度、Schema3与新场景以上述记录为准。
+当前工程为 v2.0.0，数据库为 Schema 6，导出的学习备份为 v5。[V2 实施记录](UPGRADE_V2_IMPLEMENTATION.md) 保留各项功能接入时的验证结果。
+
+`Index.ets` 负责首页、导航和学习会话。词库、统计、设置分别由 `BooksPage`、`StatisticsPage` 和 `ProfilePage` 渲染。子页面接收快照或设置，通过事件通知主页面处理导航和保存。共用按钮、标题和统计组件位于 `PageControls.ets`。
+
+`DatabaseRows` 负责读取查询结果和报告字段错误，`LearningRows` 将数据映射到学习模型。`LearningMigrations` 处理历史强度和反应时迁移，`LearningRestore` 在同一事务内恢复学习数据与设置。用户设置保存在 RDB 的 `app_meta` 表中，键为 `user_settings`。只有数据库没有该键时，才读取旧版 Preferences 设置。
 
 本应用按用户提供的产品方案实现本机优先的第一版，采用当前工程和已安装的 Huawei Release SDK。方案中的代码作为结构参考，实际签名通过官方文档和本机 SDK `.d.ts` 核对，并以 Hvigor 的资源检查及 ArkTS 编译结果验证。
 
@@ -24,9 +28,11 @@
 
 自定义释义、音标和例句保存在词书成员的覆盖字段中；编辑同名词只改变该自定义词书的内容，内置词典和共享学习进度保持一致。词头变更关联到相应新词 ID，旧词学习记录保留；若同书已存在目标词头，事务拒绝修改，避免静默合并覆盖已有内容。导入只有词头的 DOCX/TXT 时先匹配本地词典，未匹配的词需在预览里补充释义。
 
-每次判断把 progress、review_record、daily_plan、daily_summary 和 study_session 游标放在同一官方 Transaction 对象。批量词库导入的查询和写入也使用这个对象，避免旧 RdbStore 读连接看不到未提交词条 ID。发生写入失败时一起回滚，界面留在当前词以便重试。首次达到掌握强度写入独立记录，避免同一个词反复跌落/回升后虚增每周掌握数。学习进度按单词 ID 共享，词书只维护多对多成员关系。
+每次判断把 word_progress、review_record、daily_plan、daily_summary 和 study_session 游标放在同一官方 Transaction 对象。批量词库导入的查询和写入也使用这个对象，避免旧 RdbStore 读连接看不到未提交词条 ID。发生写入失败时一起回滚，界面留在当前词以便重试。首次达到掌握强度写入独立记录，避免同一个词反复跌落/回升后虚增每周掌握数。学习进度按单词 ID 共享，词书只维护多对多成员关系。
 
-复习判断严格采用产品方案第 13 节 V1 代码：基础间隔为 10 分钟、1/3/7/14/30/60 天。不认识将等级减一（最低 0）、强度减 20（最低 0），新等级 0 时下次 10 分钟，否则 12 小时；模糊保留等级、强度加 5（最高 100），当前基础间隔乘 0.6 后四舍五入；认识升一级、强度加 12（最高 100），采用新等级基础间隔。状态按第 8.2 节映射：0–24 陌生、25–49 模糊、50–74 熟悉、75–100 掌握，判断按钮“认识”与累计状态“熟悉”分开表达。到期任务按逾期优先排序；冲刺模式减少新词，并优先错误较多、强度低的到期词。日常目标和临时预算分离，跨本地日期重新生成计划；积压超过 60 时减少新词，达到 100 时暂停新词，复习队列最多 100，避免一次压入几百词。
+复习规则详见 [README 的调度表](../README.md#2-间隔重复调度与动态每日计划)。`ReviewScheduler.scheduleReview` 区分犹豫记录与间隔调整。超过 3500 毫秒或连续至少两次未选「认识」会累计犹豫次数。选择「认识」且超过 4000 毫秒时，强度增加 8，间隔乘 0.8。其余「认识」增加 12，连续至少三次认识且距上次复习至少 14 天时，间隔乘 1.2。
+
+`LearningService.refreshPlan` 按本地日期生成计划，使用保存的每日新词目标和当前词书可用量。旧版忙碌程度和考试设置不再改变目标。每天记录到期词数与已完成复习次数之和的最大值，超过 100 时按 20% 向上取整。默认复习配额上限为 60 次，已完成的次数不回退。
 
 首页主进度为（新词完成量 + 复习完成量）/（新词目标 + 复习目标），同时分列新词和复习，符合方案“今日计划”和“今日学习”的结构。两类目标分别完成后才进入“再学一点”，避免超额新词替代剩余复习。`daily_summary.total_count` 记录当日判断任务总量（`new_count + review_count`），已学词数独立按有学习记录的单词去重计算；复习日仍计入学习日历和连续学习。学习总结也分别显示新词数和复习次数。
 
@@ -38,11 +44,11 @@
 
 视觉实现采用用户最新指定的 API 26 官方教程：标准 Tabs 配合 BottomTabBarStyle 与 `barFloatingStyle`，通过 `@kit.ArkUI` 的 `new uiMaterial.ImmersiveMaterial({})` 配置原生悬浮栏材质。底栏 `barBottomMargin` 为 8vp，`maskColor` 为透明、`maskHeight` 为 0。Tabs 使用底部限定的 `ignoreLayoutSafeArea` 与 `LayoutPolicy.matchParent`，TabContent、各页 Navigation 和 Scroll 延伸底部安全区，使背景与滚动内容铺到手势区，同时保留顶部状态栏和挖孔避让。
 
-窄窗口四个主页标题与子页标题分别由原生 Navigation/NavDestination 管理，采用 `BarStyle.STACK` 和 `ScrollEffectType.GRADUAL_BLUR`；滚动内容用 `contentStartOffset(56)` 避让初始标题，正文大标题滚出后显示紧凑标题。平板与 2in1 宽窗口将顶部一级导航放在 Tabs 外层共享的原生 Navigation 标题栏中，高度 56vp，保留相同的原生渐进模糊及安全区延伸。宽模式各 Tab 直接使用 Scroll，起始偏移仍为 56vp；正文滚动和切页时顶部栏保持原位。标题栏按钮使用同一套系统材质；`module.metadata` 配置 `ohos.arkui.UIMaterial.state: enable`。设备材质能力通过 `uiMaterial.isImmersiveMaterialSupported()` 检查，材质效果由系统根据设备能力呈现。
+窄窗口四个主页标题与子页标题分别由原生 Navigation/NavDestination 管理，采用 `BarStyle.STACK` 和 `ScrollEffectType.GRADUAL_BLUR`；滚动内容用 `contentStartOffset(56)` 避让初始标题，正文大标题滚出后显示紧凑标题。平板与 2in1 宽窗口使用左侧导航与各页独立的 Navigation 标题栏。自由窗口在支持时把窗口控制键并入顶栏，保留系统拖动和窗口管理操作。宽窗口一级标题及正文起始偏移在融合时为 84vp，其他情况下为 76vp。三端一级页签均保持 `Tabs` 瞬切且标题栏/悬浮底栏静止，通过 `onContentWillChange` 预设起始态并调用 `UIUtils.flushUIUpdates()` 同步刷新后，仅对正文内容容器执行 `Curve.Friction` 入场（手机底栏方向感知 `250ms / ±20vp`、平板及侧栏 `240ms / 12vp`、2in1 宽窗口 `200ms / 8vp`）；三端二级页统一采用原生 `NavigationSystemTransitionType.DEFAULT`，并统一遵循系统减弱动画设置。标题栏按钮使用同一套系统材质；`module.metadata` 配置 `ohos.arkui.UIMaterial.state: enable`。设备材质能力通过 `uiMaterial.isImmersiveMaterialSupported()` 检查，材质效果由系统根据设备能力呈现。
 
-平板与 2in1 在窗口宽度达到 840vp 时，将 Logo、LexiGlow 与首页/词库/统计/我的放在同一顶部标题行；当前页使用无边框高亮，切换沿用标准 TabsController 的动画。窄窗口恢复现有悬浮底部 Dock。主页面使用实际窗口宽度计算布局，600vp 以上顶部对齐。首页与词库正文上限为 1600vp，统计与我的上限为 1200vp；页面大标题随正文居中，应用导航位置保持稳定。词库按最小 320vp 卡宽显示一至三列。
+平板与 2in1 在窗口宽度达到 720vp 时显示左侧导航和顶部查词框。Ctrl+1 至 Ctrl+4 切换主页面，Ctrl+K 打开搜索词典。一级页面按扣除侧栏后的可用宽度布局，页面宽度上限为 1600vp。首页正文不足 780vp 时，今日计划独占一行。词库在宽窗口按最小 280vp 卡宽排列，最多三列。统计和设置在正文达到 720vp 后使用双列。学习页使用整个窗口，达到 840 × 460vp 时左右对照，拼写输入期间保持布局以避免键盘弹出造成焦点丢失。
 
-统计与我的在内容宽度达到 720vp 后使用顶部对齐的 Row 和两个独立 Column，列间距 20vp，每列宽度由 layoutWeight 分配，卡片占满各自列宽。不同高度的卡片分别堆叠，避免 Flex 按最高卡片的行高留出大块空白。统计左列为今日与日历，右列为强度与最近七天；我的左列为目标与学习偏好，右列为外观和数据操作。窄窗口沿用手机单列顺序。短窗口收紧标题、计划卡片和页边距。大屏首页增加现有学习累计概览及每日一词释义，手机保持原来的首页内容。已学列表支持一至三列；挑战页用同一 Flex 输入结构响应宽度变化。浅色背景统一恢复为 `#F6F2E4`，包含启动窗口与 2in1。
+统计与我的在内容宽度达到 720vp 后使用顶部对齐的 Row 和两个独立 Column，列间距 20vp，每列宽度由 layoutWeight 分配，卡片占满各自列宽。不同高度的卡片分别堆叠，避免 Flex 按最高卡片的行高留出大块空白。平板和 2in1 的统计左列为近七天、今日和强度，右列为日历与学习卡片；我的左列为目标与学习偏好，右列为外观和数据操作。窄窗口沿用手机单列顺序。短窗口收紧标题、计划卡片和页边距。大屏首页展示计划进度环、近七天统计、专项练习、每日一词、阅读和星图，手机保持原来的首页内容。已学列表支持一至三列；挑战页用同一 Flex 输入结构响应宽度变化。浅色背景统一恢复为 `#F6F2E4`，包含启动窗口与 2in1。
 
 按最新需求删除首页“今天有多忙”、学习偏好中的“日常学习 / 考试冲刺”切换，以及考试日期与首页倒计时入口。旧设置字段和已保存的数据仍保留兼容，新的界面以每日新词目标为主要配置。
 
@@ -69,7 +75,7 @@
 - [多设备窗口模式](https://developer.huawei.com/consumer/cn/doc/doccenter-multi-device/bpta-multi-device-window-mode)：根据实际窗口、容器尺寸响应全屏与自由窗口。
 - 发音、文件选择、提醒的官方依据及设备条件见 [PLATFORM.md](PLATFORM.md)。
 
-本机 SDK 元数据：`/Applications/DevEco-Studio.app/Contents/sdk/default/sdk-pkg.json`，`platformVersion:26.0.0`、`releaseType:Release`、`version:26.0.0.105`。工程没有降级到旧 SDK 或为了绕过编译禁用 ArkTS 检查。
+本机 SDK 元数据：`/Applications/DevEco-Studio.app/Contents/sdk/default/sdk-pkg.json`，`platformVersion:26.0.1`、`releaseType:Release`、`version:26.0.1.130`（`targetSdkVersion: 26.0.0`，`compatibleSdkVersion: 26.0.0`）。工程没有降级到旧 SDK 或为了绕过编译禁用 ArkTS 检查。
 
 ## 已完成的验证
 
@@ -94,7 +100,7 @@ API 26 Release HAP 构建通过。25 组服务/SQLite 行为检查和 13 组释�
 
 ### 显示、引导与按钮验收（2026-10-10）
 
-窗口、加载页与页面背景统一覆盖系统安全区，平板内容延伸到底部并保留可滚动的结束留白。二级页使用原生水平滑入/返回滑出，移除了叠加淡入；系统减弱动画设置实时生效。首次引导仅给当前步骤提供 220ms 淡入和 12vp 上移，离开步骤立即移除；前后切换保留选择并回到顶部。不同基础选项推荐 10/20/30 个每日新词，目标仍可自定义。
+窗口、加载页与页面背景统一覆盖系统安全区，平板内容延伸到底部并保留可滚动的结束留白。三端二级页统一使用原生 `NavigationSystemTransitionType.DEFAULT`（保留平板学习工具页转场手感）；系统减弱动画设置实时生效。首次引导按前后方向提供横向轻移淡入（手机/平板 240ms/20vp、2in1 200ms/12vp，`Curve.Friction`），离开步骤立即移除；前后切换保留选择并回到顶部。加载页退场与外层主 `Navigation` 入场仅执行一次淡入淡出（避免叠加双层透明度），分享收词页 `SharedWordPage` 同步适配三端时长与减弱动画。不同基础选项推荐 10/20/30 个每日新词，目标仍可自定义。
 
 移除英语音色检查和试听单词按钮。修复听词再听一轮的队列恢复、无日期时无效的日期选择器，以及拼写成绩保存后历史读取失败的重试动作；历史重试只重新读取，避免重复提交成绩。提醒在学习目标完成后跳过今天，未来日期继续由系统调度。
 

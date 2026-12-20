@@ -14,9 +14,9 @@ function load(file, kits) {
   const source = ts.transpileModule(fs.readFileSync(path.join(ets, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 }
   }).outputText;
-  new Function('exports', 'require', source)(exports, name => {
+  new Function('exports', 'require', 'canIUse', source)(exports, name => {
     assert.ok(name in kits, `unmocked dependency ${name}`); return kits[name];
-  });
+  }, capability => kits.capabilities.has(capability));
   return exports;
 }
 const wav = load('utils/RecordingWav.ets', {});
@@ -84,17 +84,18 @@ function harness() {
   } };
   const speech = { stop() { speechStops++; if (speechActive && control.speechGate) { control.speechGate.resolve(); } },
     async speak() { speechActive = true; if (control.speechGate) { await control.speechGate.promise; } speechActive = false; } };
-  const kits = { '@kit.AbilityKit': { abilityAccessCtrl: { createAtManager: () => ({
+  control.capabilities = new Set(['SystemCapability.Multimedia.Audio.Core', 'SystemCapability.Multimedia.Media.Core']);
+  const kits = { capabilities: control.capabilities, '@kit.AbilityKit': { abilityAccessCtrl: { createAtManager: () => ({
     async requestPermissionsFromUser(_context, permissions) {
       assert.deepEqual(permissions, ['ohos.permission.MICROPHONE']); return { authResults: [control.permission] };
     }
-  }) } }, '@kit.AudioKit': { audio }, '@kit.MediaKit': { media }, '@kit.CoreFileKit': { fileIo,
+  }) } }, '@ohos.multimedia.audio': { default: audio }, '@ohos.multimedia.media': { default: media }, '@kit.CoreFileKit': { fileIo,
     picker: { DocumentSaveOptions: class {}, DocumentViewPicker: class { async save(options) {
       assert.match(options.newFileNames[0], /\.png$/); return control.cancelSave ? [] : ['/destination/card.png'];
     } } } }, '@kit.BasicServicesKit': {}, '../utils/RecordingWav': wav,
     './AudioService': { AudioService: { getInstance: () => speech } }, '@kit.ArkUI': {},
     '@kit.ImageKit': { image: { createImagePacker() { return {
-      async packing(_pixel, options) { assert.equal(options.format, 'image/png');
+      async packToData(_pixel, options) { assert.equal(options.format, 'image/png');
         if (control.packFail) { throw new Error('packing failed'); } return new Uint8Array([137, 80, 78, 71]).buffer; },
       async release() { packerReleases++; }
     }; } } } };
@@ -120,6 +121,21 @@ function harness() {
   };
 }
 const tests = [
+  ['unsupported recording does not request access or create a capturer', async h => {
+    h.control.capabilities.clear();
+    assert.equal(await h.recorder.requestPermission(h.context), false);
+    await h.recorder.start(h.context);
+    assert.equal(h.capturers.length, 0);
+    assert.match(h.statuses.at(-1)[2], /不支持/);
+  }],
+  ['missing player support leaves the recording available without opening a file', async h => {
+    await h.recorded();
+    h.control.capabilities.delete('SystemCapability.Multimedia.Media.Core');
+    await h.recorder.play();
+    assert.equal(h.players.length, 0);
+    assert.equal(h.handles.size, 0);
+    assert.equal(h.statuses.at(-1)[1], true);
+  }],
   ['permission rejection is a false result with no capture or file', async h => {
     h.control.permission = -1; assert.equal(await h.recorder.requestPermission(h.context), false);
     assert.equal(h.capturers.length, 0); assert.equal(h.files.size, 0);

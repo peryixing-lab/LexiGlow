@@ -1,6 +1,6 @@
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
-import { audio } from '@kit.AudioKit';
-import { media } from '@kit.MediaKit';
+import type { audio } from '@kit.AudioKit';
+import type { media } from '@kit.MediaKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AudioService } from './AudioService';
@@ -35,20 +35,17 @@ export class ReadAlongRecorderService {
       this.byteLength += count;
     }
   };
-  private interruptListener: (event: audio.InterruptEvent) => void = (event: audio.InterruptEvent): void => {
-    if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP ||
-      event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE) {
-      this.stop().catch(() => {});
-    }
-  };
+  private runningState?: audio.AudioState;
 
   setListener(listener?: ReadAlongStateListener): void { this.listener = listener; }
 
   async requestPermission(context: common.UIAbilityContext): Promise<boolean> {
-    if (this.disposed) { return false; }
-    const result = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context,
-      ['ohos.permission.MICROPHONE']);
-    return !this.disposed && result.authResults.length > 0 && result.authResults[0] === 0;
+    if (this.disposed || !canIUse('SystemCapability.Multimedia.Audio.Core')) { return false; }
+    try {
+      const result = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context,
+        ['ohos.permission.MICROPHONE']);
+      return !this.disposed && result.authResults.length > 0 && result.authResults[0] === 0;
+    } catch (error) { return false; }
   }
 
   private publish(state: string, message: string = ''): void {
@@ -58,6 +55,10 @@ export class ReadAlongRecorderService {
 
   start(context: common.UIAbilityContext): Promise<void> {
     if (this.disposed || this.wanted || this.startOperation || this.stopOperation) { return Promise.resolve(); }
+    if (!canIUse('SystemCapability.Multimedia.Audio.Core')) {
+      this.publish('idle', '当前设备不支持跟读录音');
+      return Promise.resolve();
+    }
     this.wanted = true;
     this.publish('starting');
     const operation = this.startCapture(context);
@@ -76,16 +77,28 @@ export class ReadAlongRecorderService {
         .forEach((name: string) => { try { fileIo.unlinkSync(`${context.cacheDir}/${name}`); } catch (_) {} });
       this.chunks = [];
       this.byteLength = 0;
+      const kit = await import('@ohos.multimedia.audio');
+      if (!this.wanted || this.disposed) { return; }
+      this.runningState = kit.default.AudioState.STATE_RUNNING;
       const options: audio.AudioCapturerOptions = {
-        streamInfo: { samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_44100, channels: audio.AudioChannel.CHANNEL_1,
-          sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE, encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW },
-        capturerInfo: { source: audio.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0 }
+        streamInfo: {
+          samplingRate: kit.default.AudioSamplingRate.SAMPLE_RATE_44100,
+          channels: kit.default.AudioChannel.CHANNEL_1,
+          sampleFormat: kit.default.AudioSampleFormat.SAMPLE_FORMAT_S16LE,
+          encodingType: kit.default.AudioEncodingType.ENCODING_TYPE_RAW
+        },
+        capturerInfo: { source: kit.default.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0 }
       };
-      const capturer = await audio.createAudioCapturer(options);
+      const capturer = await kit.default.createAudioCapturer(options);
       this.capturer = capturer;
       if (!this.wanted || this.disposed) { return; }
       capturer.on('readData', this.readListener);
-      capturer.on('audioInterrupt', this.interruptListener);
+      capturer.on('audioInterrupt', (event: audio.InterruptEvent): void => {
+        if (event.hintType === kit.default.InterruptHint.INTERRUPT_HINT_STOP ||
+          event.hintType === kit.default.InterruptHint.INTERRUPT_HINT_PAUSE) {
+          this.stop().catch(() => {});
+        }
+      });
       await capturer.start();
       if (!this.wanted || this.disposed) { return; }
       this.path = `${context.cacheDir}/lexiglow_follow_${Date.now()}.wav`;
@@ -109,7 +122,7 @@ export class ReadAlongRecorderService {
     this.publish('stopping');
     // Invoke stop immediately in the background callback, before awaiting setup/cleanup.
     let immediate: Promise<void> = Promise.resolve();
-    if (this.capturer?.state === audio.AudioState.STATE_RUNNING) {
+    if (this.capturer && this.capturer.state === this.runningState) {
       immediate = this.capturer.stop().catch(() => {});
     }
     const operation = this.finishCapture(immediate, save);
@@ -150,13 +163,14 @@ export class ReadAlongRecorderService {
     if (!capturer) { return; }
     try { capturer.off('readData', this.readListener); } catch (_) {}
     try { capturer.off('audioInterrupt'); } catch (_) {}
-    try { if (capturer.state === audio.AudioState.STATE_RUNNING) { await capturer.stop(); } }
+    try { if (capturer.state === this.runningState) { await capturer.stop(); } }
     finally { await capturer.release(); }
   }
 
   private deleteRecording(): void {
     if (this.path) {
       try { if (fileIo.accessSync(this.path)) { fileIo.unlinkSync(this.path); } }
+      catch (error) { console.warn('词萤录音缓存清理失败，下次录音时重试'); }
       finally { this.path = ''; }
     }
   }
@@ -190,8 +204,15 @@ export class ReadAlongRecorderService {
     finally { if (!this.disposed && version === this.playbackGeneration) { this.publish('ready', message); } }
   }
 
+  /** @throws { BusinessError } playSequence reports failure after player and file cleanup. */
   private async playFile(version: number): Promise<void> {
-    const player = await media.createAVPlayer();
+    if (!canIUse('SystemCapability.Multimedia.Media.Core') || !canIUse('SystemCapability.Multimedia.Audio.Core')) {
+      throw new Error('当前设备不支持录音回放');
+    }
+    const mediaKit = await import('@ohos.multimedia.media');
+    const audioKit = await import('@ohos.multimedia.audio');
+    if (this.disposed || version !== this.playbackGeneration) { return; }
+    const player = await mediaKit.default.createAVPlayer();
     let file: fileIo.File | undefined = undefined;
     let timeout: number = -1;
     try {
@@ -210,7 +231,7 @@ export class ReadAlongRecorderService {
         player.on('stateChange', (state: string): void => {
           if (settled || this.disposed || version !== this.playbackGeneration) { finish(); return; }
           if (state === 'initialized') {
-            player.audioRendererInfo = { usage: audio.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0 };
+            player.audioRendererInfo = { usage: audioKit.default.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0 };
             player.prepare().catch(() => { finish(new Error('回放准备失败')); });
           } else if (state === 'prepared') {
             player.play().catch(() => { finish(new Error('回放失败')); });

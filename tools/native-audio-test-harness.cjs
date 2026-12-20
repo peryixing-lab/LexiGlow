@@ -47,11 +47,11 @@ function createVoiceResources() {
     abilityInfo: { bundleName: 'com.lovexjy.lexiglow', name: 'EntryAbility', moduleName: 'entry' } };
   return { files, directories, calls, context, fileIo };
 }
-function createNativeAudio({ voices = [voice(), voice('zh-CN')], onSpeech = () => {} } = {}) {
+function createNativeAudio({ voices = [voice(), voice('zh-CN')], onSpeech = () => {}, supportsPause = false } = {}) {
   const controls = { voices, queryError: undefined, queryGate: undefined, engineError: undefined,
     engineGate: undefined, listenerError: undefined, speakError: undefined,
     downloadError: undefined, downloadThrow: undefined, downloadGate: undefined,
-    downloadListenError: undefined, shutdownStops: false };
+    downloadListenError: undefined, shutdownStops: false, supportsPause };
   const queries = [], engines = [], spoken = [], downloads = [];
   const tts = {
     async listVoices(params) {
@@ -63,20 +63,24 @@ function createNativeAudio({ voices = [voice(), voice('zh-CN')], onSpeech = () =
     async createEngine(params) {
       assert.equal(params.online, 1); assert.ok(['en-US', 'zh-CN'].includes(params.language));
       if (controls.engineError) { throw controls.engineError; }
-      const engine = { params, active: false, stopped: 0, shutdowns: 0, listener: undefined,
+      const engine = { params, active: false, paused: false, pauses: 0, resumes: 0, stopped: 0, shutdowns: 0, listener: undefined,
         setListener(listener) { if (controls.listenerError) { throw controls.listenerError; } this.listener = listener; },
         speak(text, options) {
           this.lastRequestId = options.requestId;
           if (controls.speakError) { throw controls.speakError; }
-          this.active = true;
+          this.active = true; this.paused = false;
           const request = { text, options, language: params.language, engine: this };
           spoken.push(request); onSpeech(request); this.listener.onStart(options.requestId, { type: 1 });
         },
-        stop() { this.active = false; this.stopped++; },
-        shutdown() { this.active = false; this.shutdowns++;
+        stop() { this.active = false; this.paused = false; this.stopped++; },
+        shutdown() { this.active = false; this.paused = false; this.shutdowns++;
           if (controls.shutdownStops && this.lastRequestId) { this.listener?.onStop(this.lastRequestId, { type: 1 }); }
         }
       };
+      if (controls.supportsPause) {
+        engine.pause = function() { this.paused = true; this.pauses++; };
+        engine.resume = function() { this.paused = false; this.resumes++; };
+      }
       engines.push(engine);
       if (controls.engineGate) { await controls.engineGate; }
       return engine;

@@ -1,20 +1,73 @@
 import { accessibility } from '@kit.AccessibilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { CommonModifier, curves, uiMaterial } from '@kit.ArkUI';
+import { CommonModifier, uiMaterial } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { AdaptiveWindowState, adaptiveWindowState } from '../utils/AdaptiveWindow';
-import { primaryNavigationRailWidth, usesTopNavigation } from '../utils/ResponsiveLayout';
+import { primaryNavigationRailWidth, usesWorkspace } from '../utils/ResponsiveLayout';
+
+/** Native adaptive Tabs modifier so 26.0.1 sidebar attributes are skipped on 26.0.0. */
+class AdaptiveTabsModifier implements AttributeModifier<TabsAttribute> {
+  private readonly enabled: boolean;
+  private readonly workspace: boolean;
+  private readonly immersive: boolean;
+  private readonly onSidebarChange: (sidebar: boolean) => void;
+
+  constructor(enabled: boolean, workspace: boolean, immersive: boolean,
+    onSidebarChange: (sidebar: boolean) => void) {
+    this.enabled = enabled;
+    this.workspace = workspace;
+    this.immersive = immersive;
+    this.onSidebarChange = onSidebarChange;
+  }
+
+  applyNormalAttribute(instance: TabsAttribute): void {
+    if (!this.enabled) { return; }
+    try {
+      if (!deviceInfo.apiAvailable('26.0.1')) { return; }
+      if (this.workspace) {
+        instance.barStyle(TabBarStyle.BOTTOM);
+        return;
+      }
+      instance
+        .barStyle(TabBarStyle.SIDEBAR_ADAPTABLE)
+        .barDisplayModeBreakpoint({
+          sm: TabBarDisplayMode.BOTTOM_TABBAR,
+          md: TabBarDisplayMode.BOTTOM_TABBAR,
+          lg: TabBarDisplayMode.SIDEBAR
+        })
+        .onBarDisplayModeChange((mode: TabBarDisplayMode) => {
+          this.onSidebarChange(mode === TabBarDisplayMode.SIDEBAR);
+        })
+        .sidebarPosition(BarPosition.Start)
+        .sidebarDisplayStyle(TabsSidebarDisplayStyle.DISPLACE)
+        .sidebarWidth(104)
+        .minSidebarWidth(88)
+        .maxSidebarWidth(116)
+        .sidebarSelectedIconColor($r('app.color.brand_ink'))
+        .sidebarUnselectedIconColor($r('app.color.text_secondary'))
+        .sidebarSelectedTextColor($r('app.color.brand_ink'))
+        .sidebarUnselectedTextColor($r('app.color.text_secondary'))
+        .sidebarSelectedBoardColor($r('app.color.soft_surface'))
+        .sidebarBackgroundColor(this.immersive ? Color.Transparent : $r('app.color.surface'))
+        .sidebarBackgroundBlurStyle(this.immersive ? BlurStyle.COMPONENT_ULTRA_THIN : BlurStyle.NONE)
+        .sidebarDivider(undefined);
+    } catch {}
+  }
+}
 
 /** Standard ArkUI floating tabs; the system maps the material to device capability. */
 @ComponentV2
 export struct ImmersiveDock {
   @Param selectedIndex: number = 0;
+  @Event onWillSelect: (fromIndex: number, toIndex: number) => void = () => {};
   @Event onSelect: (index: number) => void = () => {};
   @BuilderParam homeContent: () => void = this.emptyContent;
   @BuilderParam booksContent: () => void = this.emptyContent;
   @BuilderParam statisticsContent: () => void = this.emptyContent;
   @BuilderParam profileContent: () => void = this.emptyContent;
   @Local immersiveSupported: boolean = false;
+  @Local api2601Supported: boolean = false;
+  @Local nativeSidebarActive: boolean = false;
   @Local reduceMotion: boolean = false;
   @Param availableWidth: number = 0;
   @Param tabsController: TabsController = new TabsController();
@@ -26,7 +79,6 @@ export struct ImmersiveDock {
     style: uiMaterial.ImmersiveStyle.THIN,
     interactive: true
   });
-  private readonly tabSpring: curves.ICurve = curves.springMotion(0.30, 0.82);
   private readonly loweredPhoneBar: CommonModifier = new CommonModifier().offset({ y: 8 });
   private readonly loweredTabletBar: CommonModifier = new CommonModifier().offset({ y: 24 });
   private readonly defaultBar: CommonModifier = new CommonModifier().offset({ y: 0 });
@@ -36,6 +88,8 @@ export struct ImmersiveDock {
   };
 
   aboutToAppear(): void {
+    this.api2601Supported = this.detectApi2601();
+    this.nativeSidebarActive = this.api2601Supported && this.useSidebar();
     try {
       this.immersiveSupported = uiMaterial.isImmersiveMaterialSupported();
     } catch {
@@ -63,12 +117,49 @@ export struct ImmersiveDock {
     }
   }
 
+  private detectApi2601(): boolean {
+    try {
+      return deviceInfo.apiAvailable('26.0.1');
+    } catch {
+      return false;
+    }
+  }
+
+  private usesWorkspaceMode(): boolean {
+    return usesWorkspace(this.availableWidth, deviceInfo.deviceType);
+  }
+
+  private animateTabChange(): boolean {
+    // Container swap is immediate on all three ends so title bars and floating dock never shift.
+    return false;
+  }
+
   private useSidebar(): boolean {
-    return primaryNavigationRailWidth(this.availableWidth, deviceInfo.deviceType) > 0;
+    return !this.usesWorkspaceMode() && primaryNavigationRailWidth(this.availableWidth, deviceInfo.deviceType) > 0;
+  }
+
+  private useLegacySidebar(): boolean {
+    return !this.api2601Supported && this.useSidebar();
   }
 
   private hideBottomDock(): boolean {
-    return this.useSidebar() || usesTopNavigation(this.availableWidth, deviceInfo.deviceType);
+    return this.useSidebar() || (this.api2601Supported && !this.usesWorkspaceMode() && this.nativeSidebarActive) ||
+      this.usesWorkspaceMode();
+  }
+
+  private hideBarHeight(): boolean {
+    return this.usesWorkspaceMode() || this.useLegacySidebar();
+  }
+
+  private tabsModifier(): AdaptiveTabsModifier {
+    return new AdaptiveTabsModifier(
+      this.api2601Supported,
+      this.usesWorkspaceMode(),
+      this.immersiveSupported,
+      (sidebar: boolean) => {
+        this.nativeSidebarActive = sidebar;
+      }
+    );
   }
 
   private bottomDockMargin(): number {
@@ -124,6 +215,7 @@ export struct ImmersiveDock {
     .justifyContent(FlexAlign.Center)
     .borderRadius(18)
     .backgroundColor(index === this.boundedIndex() ? $r('app.color.soft_surface') : Color.Transparent)
+    .animation(this.reduceMotion ? undefined : { duration: 180, curve: Curve.Sharp })
     .focusable(true)
     .hoverEffect(HoverEffect.Highlight)
     .onKeyEvent((event: KeyEvent): boolean => {
@@ -151,9 +243,9 @@ export struct ImmersiveDock {
       .width(76)
       .padding({ top: 10, bottom: 10 })
       .borderRadius(26)
-      .systemMaterial(this.immersiveSupported ? this.dockMaterial : undefined)
       .backgroundColor(this.immersiveSupported ? Color.Transparent : $r('app.color.surface'))
       .border(this.immersiveSupported ? { width: 0 } : { width: 1, color: $r('app.color.divider') })
+      .systemMaterial(this.immersiveSupported ? this.dockMaterial : undefined)
     }
     .width(104)
     .height('100%')
@@ -167,7 +259,7 @@ export struct ImmersiveDock {
 
   build() {
     Row() {
-      if (this.useSidebar()) {
+      if (this.useLegacySidebar()) {
         this.sideDock()
       }
       Tabs({ barPosition: BarPosition.End, index: this.boundedIndex(), controller: this.tabsController,
@@ -198,17 +290,23 @@ export struct ImmersiveDock {
       .padding({ top: this.windowState.keepSystemTop ? 0 : this.windowState.topInset,
         bottom: this.hideBottomDock() ? 0 : this.windowState.bottomInset })
       // Leave floating width to the native capsule; 100% makes it touch both screen edges.
-      .barHeight(this.hideBottomDock() ? 0 : 56)
+      .barHeight(this.hideBarHeight() ? 0 : 56)
       .barOverlap(!this.hideBottomDock()).vertical(false)
       .barMode(BarMode.Fixed).scrollable(false)
-      .animationMode(this.reduceMotion ? AnimationMode.NO_ANIMATION : AnimationMode.CONTENT_FIRST_WITH_JUMP)
-      .animationDuration(this.reduceMotion ? 0 : 260)
-      .animationCurve(this.reduceMotion ? Curve.Linear : this.tabSpring)
+      .animationMode(AnimationMode.NO_ANIMATION)
+      .animationDuration(0)
       .barFloatingStyle(this.hideBottomDock() ? undefined : {
         barBottomMargin: this.bottomDockMargin(),
         systemMaterial: this.immersiveSupported ? this.nativeMaterial : undefined,
         maskColor: Color.Transparent,
         maskHeight: 0
+      })
+      .attributeModifier(this.tabsModifier())
+      .onContentWillChange((currentIndex: number, comingIndex: number): boolean => {
+        if (comingIndex !== currentIndex) {
+          this.onWillSelect(currentIndex, comingIndex);
+        }
+        return true;
       })
       .onChange((index: number) => {
         if (index !== this.boundedIndex()) {

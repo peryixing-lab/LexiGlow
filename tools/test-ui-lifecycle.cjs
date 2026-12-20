@@ -38,26 +38,31 @@ const deferred = () => {
 };
 
 class Stack {
-  constructor() { this.paths = []; }
+  constructor() { this.paths = []; this.preloaded = []; }
   pushPathByName(name, param) { this.paths.push({ name, param }); }
   replacePathByName(name, param) { this.paths.pop(); this.pushPathByName(name, param); }
+  async preloadPath(info, options) { this.preloaded.push({ info, options }); }
   clear() { this.paths = []; }
   pop() { return this.paths.pop(); }
   size() { return this.paths.length; }
   getAllPathName() { return this.paths.map(item => item.name); }
   disableAnimation(value) { this.animationDisabled = value; }
 }
-class Modifier { expandSafeArea() { return this; } }
+class PathInfo {
+  constructor(name, param) { this.name = name; this.param = param; }
+}
+class Modifier { expandSafeArea() { return this; } offset() { return this; } }
 
 function loadComponent(filename, name, service, extra = {}) {
   const source = fs.readFileSync(path.join(ets, filename), 'utf8');
-  const firstBuilder = source.indexOf('\n  @Builder');
+  const builderMatch = source.match(/\n  @Builder\r?\n/);
+  const firstBuilder = builderMatch ? builderMatch.index : -1;
   const build = source.indexOf('\n  build()');
   const ends = [firstBuilder, build].filter(index => index >= 0);
   assert.ok(ends.length > 0, `${name} must have an identifiable ArkUI builder boundary`);
   let logic = source.slice(0, Math.min(...ends)) + '\n}\n';
-  logic = logic.replace(/^import .*;\s*$/gm, '').replace(/@(Entry|ComponentV2|Component)(?:\([^\n]*\))?\s*/g, '')
-    .replace(/@(Local|Param|Event|State)\s+/g, '').replace(/export\s+struct\s+/, 'export class ')
+  logic = logic.replace(/^import .*;\s*$/gm, '').replace(/@(Entry|ComponentV2|Component|Monitor)(?:\([^\n]*\))?\s*/g, '')
+    .replace(/@(Local|Param|Event|State|BuilderParam)\s+/g, '').replace(/export\s+struct\s+/, 'export class ')
     .replace(/(^|\n)struct\s+/, '$1export class ');
   const output = ts.transpileModule(logic, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 }, fileName: name + '.ts'
@@ -85,14 +90,26 @@ function loadComponent(filename, name, service, extra = {}) {
     SharedWordService: { wordsFromText: text => text.split(/\s+/).filter(Boolean) },
     AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
     Scroller: class { constructor() { this.scrolls = []; } scrollTo(options) { this.scrolls.push(options); } },
-    TabsController: class {}, CommonModifier: Modifier,
-    NavPathStack: Stack, SafeAreaType: { SYSTEM: 1 }, SafeAreaEdge: { TOP: 1, BOTTOM: 2 },
-    uiMaterial: { ImmersiveMaterial: class {}, ImmersiveStyle: { ULTRA_THIN: 1 } },
+    TabsController: class { changeIndex(_index) {} }, CommonModifier: Modifier,
+    UIUtils: { flushUIUpdates() {} },
+    NavPathStack: Stack, NavPathInfo: PathInfo, SafeAreaType: { SYSTEM: 1 }, SafeAreaEdge: { TOP: 1, BOTTOM: 2 },
+    TabBarStyle: { BOTTOM: 0, SIDEBAR: 1, SIDEBAR_ADAPTABLE: 2 },
+    TabBarDisplayMode: { BOTTOM_TABBAR: 0, SIDEBAR: 1 },
+    TabsSidebarDisplayStyle: { EMBED: 0, DISPLACE: 1 },
+    BarPosition: { Start: 0, End: 1 },
+    BlurStyle: { NONE: 0, COMPONENT_ULTRA_THIN: 1 },
+    Color: { Transparent: 'transparent' },
+    ...require(path.join(ets, 'utils/ResponsiveLayout.ets')),
+    ...require(path.join(ets, 'utils/PageTransitions.ets')),
+    deviceInfo: { deviceType: 'phone', apiAvailable: () => false },
+    uiMaterial: { ImmersiveMaterial: class {}, ImmersiveStyle: { ULTRA_THIN: 1, THIN: 2 }, isImmersiveMaterialSupported: () => true },
+    curves: { springMotion: () => ({}), cubicBezierCurve: () => ({}) },
+    NavigationSystemTransitionType: { DEFAULT: 0, NONE: 1, TITLE: 2, CONTENT: 3, FADE: 4, EXPLODE: 5, SLIDE_RIGHT: 6, SLIDE_BOTTOM: 7 },
     ConfigurationConstant: { ColorMode: { COLOR_MODE_DARK: 0, COLOR_MODE_LIGHT: 1, COLOR_MODE_NOT_SET: -1 } },
-    adaptiveWindowState: () => ({}), $r: resource => resource,
+    INTEGRATED_TITLE_HEIGHT: 64, WORKSPACE_TITLE_HEIGHT: 84, adaptiveWindowState: () => ({ titleButtonInset: 0 }), $r: resource => resource,
     setInterval: callback => { const id = ++nextTimer; timers.set(id, callback); return id; },
     clearInterval: id => timers.delete(id), setTimeout: callback => { const id = ++nextTimer; timers.set(id, callback); return id; },
-    clearTimeout: id => timers.delete(id), Curve: { EaseOut: 1 }, KeyCode: {},
+    clearTimeout: id => timers.delete(id), Curve: { Linear: 0, EaseOut: 1, Friction: 2, Sharp: 3 }, KeyCode: {},
     accessibility: {
       isAnimationReduceEnabledSync() {
         if (motion.failRead) { throw new Error('motion setting unavailable'); }
@@ -104,7 +121,20 @@ function loadComponent(filename, name, service, extra = {}) {
       },
       offAnimationReduceStateChange(callback) { motion.removed.push(callback); motion.listeners.delete(callback); }
     },
-    TransitionEffect: { IDENTITY: Symbol('identity') },
+    TransitionEffect: (() => {
+      const makeEffect = (kind, extraProps = {}) => ({
+        kind,
+        ...extraProps,
+        combine(other) { return makeEffect('combine', { first: this, second: other }); },
+        animation(options) { return makeEffect(this.kind, { ...extraProps, options }); }
+      });
+      return {
+        IDENTITY: Symbol('identity'),
+        OPACITY: makeEffect('opacity'),
+        translate(options) { return makeEffect('translate', { translate: options }); },
+        asymmetric(appear, disappear) { return makeEffect('asymmetric', { appear, disappear }); }
+      };
+    })(),
     window: { async getLastWindow() { return { async setWindowKeepScreenOn() {} }; } },
     ...extra
   };
@@ -542,8 +572,459 @@ async function testSearchIgnoresObsoleteErrors() {
   assert.equal(instance.loadingWords, false);
 }
 
+async function testNavigationPreloadAndVisibility() {
+  const { instance: index2600 } = loadComponent('pages/Index.ets', 'Index', {});
+  index2600.ready = true; index2600.snapshot = snapshot(); index2600.api2601Supported = false;
+  index2600.preloadCommonRoutes();
+  assert.equal(index2600.pathStack.preloaded.length, 0, 'API 26.0.0 must skip preloadPath');
+
+  const { instance: index2601 } = loadComponent('pages/Index.ets', 'Index', {}, {
+    deviceInfo: { deviceType: 'phone', apiAvailable: v => v === '26.0.1' }
+  });
+  index2601.aboutToAppear();
+  assert.equal(index2601.api2601Supported, true);
+  index2601.ready = true; index2601.snapshot = snapshot();
+  index2601.preloadCommonRoutes();
+  index2601.preloadCommonRoutes();
+  assert.deepEqual(index2601.pathStack.preloaded.map(entry => entry.info.name),
+    ['PracticeLibrary', 'TodayPlan', 'Articles', 'LearnedWords']);
+  index2601.pathStack.preloaded[0].options.onDestroy();
+  index2601.preloadCommonRoutes();
+  assert.equal(index2601.pathStack.preloaded.length, 5, 'destroyed preloaded route can be preloaded again');
+  index2601.aboutToDisappear();
+
+  let dateCalls = 0;
+  const { instance: learned } = loadComponent('pages/LearnedWordsPage.ets', 'LearnedWordsPage', {
+    getLearnedDates: async () => { dateCalls++; return []; }
+  });
+  learned.visible = false;
+  learned.aboutToAppear();
+  await drain();
+  assert.equal(dateCalls, 0, 'preloaded hidden LearnedWordsPage must defer SQLite reads until shown');
+  learned.visible = true;
+  learned.onVisibleChange();
+  await drain();
+  assert.equal(dateCalls, 1);
+}
+
+async function testImmersiveDockAdaptiveSidebar() {
+  const { instance: dock2600 } = loadComponent('components/ImmersiveDock.ets', 'ImmersiveDock', {});
+  dock2600.availableWidth = 900;
+  dock2600.aboutToAppear();
+  assert.equal(dock2600.api2601Supported, false);
+  assert.equal(dock2600.useLegacySidebar(), true, 'API 26.0.0 keeps custom sideDock on wide phone');
+  assert.equal(dock2600.hideBarHeight(), true);
+  dock2600.aboutToDisappear();
+
+  const { instance: dock2601, stubs } = loadComponent('components/ImmersiveDock.ets', 'ImmersiveDock', {}, {
+    deviceInfo: { deviceType: 'phone', apiAvailable: v => v === '26.0.1' }
+  });
+  dock2601.availableWidth = 900;
+  dock2601.aboutToAppear();
+  assert.equal(dock2601.api2601Supported, true);
+  assert.equal(dock2601.useLegacySidebar(), false, 'API 26.0.1 disables custom sideDock');
+  assert.equal(dock2601.hideBarHeight(), false, 'native sidebar keeps barHeight active');
+  const calls = [];
+  let modeCallback;
+  const fakeTabs = new Proxy({}, {
+    get(_t, prop) {
+      return (...args) => {
+        calls.push([String(prop), ...args]);
+        if (prop === 'onBarDisplayModeChange') { modeCallback = args[0]; }
+        return fakeTabs;
+      };
+    }
+  });
+  dock2601.tabsModifier().applyNormalAttribute(fakeTabs);
+  assert.equal(calls.find(c => c[0] === 'barStyle')[1], stubs.TabBarStyle.SIDEBAR_ADAPTABLE);
+  assert.equal(calls.find(c => c[0] === 'sidebarDisplayStyle')[1], stubs.TabsSidebarDisplayStyle.DISPLACE);
+  modeCallback(stubs.TabBarDisplayMode.BOTTOM_TABBAR);
+  dock2601.availableWidth = 390;
+  assert.equal(dock2601.hideBottomDock(), false);
+  modeCallback(stubs.TabBarDisplayMode.SIDEBAR);
+  dock2601.availableWidth = 900;
+  assert.equal(dock2601.hideBottomDock(), true);
+  dock2601.aboutToDisappear();
+
+  const { instance: tabletDock } = loadComponent('components/ImmersiveDock.ets', 'ImmersiveDock', {}, {
+    deviceInfo: { deviceType: 'tablet', apiAvailable: v => v === '26.0.1' }
+  });
+  tabletDock.availableWidth = 1280;
+  tabletDock.aboutToAppear();
+  const tabletCalls = [];
+  const tabletTabs = { barStyle(style) { tabletCalls.push(style); return this; } };
+  tabletDock.tabsModifier().applyNormalAttribute(tabletTabs);
+  assert.deepEqual(tabletCalls, [stubs.TabBarStyle.BOTTOM], 'tablet wide window disables the built-in sidebar');
+  assert.equal(tabletDock.hideBarHeight(), true);
+  tabletDock.aboutToDisappear();
+}
+
+function testWindowTitleIntegration() {
+  const source = fs.readFileSync(path.join(ets, 'utils/AdaptiveWindow.ets'), 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/@ObservedV2|@Trace/g, '');
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 }
+  }).outputText;
+  for (const deviceType of ['phone', 'tablet', '2in1']) {
+    const api = {}, events = new Map();
+    let state, fail = false, visible = true, height = 37, style = { colorMode: 1, buttonIconSize: 18 };
+    const original = style;
+    const win = {
+      on(name, handler) { events.set(name, handler); },
+      off(name, handler) { assert.equal(events.get(name), handler); events.delete(name); },
+      getWindowStatus: () => 1,
+      getUIContext: () => ({ setKeyboardAvoidMode() {}, px2vp: px => px / 2 }),
+      getWindowAvoidArea: () => ({ topRect: { height: 48 }, bottomRect: { height: 24 } }),
+      getWindowDecorVisible: () => visible, setWindowDecorVisible(value) { visible = value; },
+      getWindowDecorHeight: () => height, setWindowDecorHeight(value) { height = value; },
+      getDecorButtonStyle: () => style, setDecorButtonStyle(value) { style = value; },
+      getTitleButtonRect() {
+        if (fail) { throw Error('unsupported window'); }
+        return { width: 122, right: 18 };
+      }
+    };
+    new Function('exports', 'deviceInfo', 'AppStorageV2', 'window', 'KeyboardAvoidMode', 'canIUse', code)(
+      api, { deviceType }, { connect: (_, create) => state ||= create() },
+      { WindowStatusType: { FLOATING: 3, MAXIMIZE: 2 }, AvoidAreaType: {} }, {}, () => true);
+    const controller = new api.AdaptiveWindowController(win);
+    controller.start();
+    controller.syncTitleTheme(0);
+    assert.equal(state.topInset, 24);
+    if (deviceType === 'tablet') {
+      assert.equal(visible, true);
+      events.get('windowStatusDidChange')(3);
+    }
+    if (deviceType !== 'phone') {
+      assert.equal(visible, false);
+      assert.equal(height, 64);
+      state.setWorkspaceVisible(true);
+      assert.equal(height, 84, 'system buttons line up with the taller workspace header');
+      state.setWorkspaceVisible(false);
+      assert.equal(height, 64, 'leaving the workspace restores the compact drag region');
+      assert.equal(style.colorMode, 0, 'dark mode is zero and must not be ignored');
+      assert.equal(state.titleButtonInset, 140, 'native title rect is already in vp');
+      events.get('windowTitleButtonRectChange')({ width: 135, right: 20 });
+      assert.equal(state.titleButtonInset, 155);
+      events.get('windowTitleButtonRectChange')({ width: 0, right: 20 });
+      assert.equal(state.titleButtonInset, 0);
+    } else {
+      assert.equal(visible, true);
+      assert.equal(events.has('windowTitleButtonRectChange'), false);
+    }
+    controller.stop();
+    assert.equal(events.size, 0);
+    assert.equal(style, original);
+    assert.equal(height, 37);
+    assert.equal(visible, true);
+    if (deviceType === '2in1') {
+      fail = true;
+      controller.start();
+      assert.equal(visible, true);
+      assert.equal(height, 37);
+      assert.equal(events.has('windowTitleButtonRectChange'), false);
+      controller.stop();
+    }
+  }
+}
+
+async function testWorkspace() {
+  for (const deviceType of ['tablet', '2in1']) {
+    for (const modern of [false, true]) {
+      const deviceInfo = { deviceType, apiAvailable: v => modern && v === '26.0.1' };
+      const { instance: dock } = loadComponent('components/ImmersiveDock.ets', 'ImmersiveDock', {}, { deviceInfo });
+      dock.aboutToAppear();
+      for (const width of [1280, 1024, 720, 719, 390, 768, 1440]) {
+        dock.availableWidth = width;
+        assert.equal(dock.animateTabChange(), false, 'container swaps immediately on all widths; Index drives body-only entry');
+        assert.equal(dock.hideBarHeight(), width >= 720);
+        assert.equal(dock.hideBottomDock(), width >= 720);
+        assert.equal(dock.useLegacySidebar(), false);
+      }
+      dock.availableWidth = 390;
+      dock.reduceMotion = true;
+      assert.equal(dock.animateTabChange(), false, 'narrow tabs still respect reduced motion');
+      dock.availableWidth = 1280;
+      assert.equal(dock.animateTabChange(), false, 'workspace tabs also respect reduced motion');
+      dock.aboutToDisappear();
+    }
+    const queries = [];
+    const { instance: page } = loadComponent('pages/Index.ets', 'Index', {
+      async getWords(...args) { queries.push(args); return []; }
+    }, { deviceInfo: { deviceType, apiAvailable: () => true } });
+    page.viewportWidth = 1280;
+    page.viewportHeight = 720;
+    assert.equal(page.mainContentWidth(), 1020);
+    assert.equal(page.primaryTitleHeight(), 76);
+    page.windowState.titleButtonInset = 140;
+    assert.equal(page.primaryTitleHeight(), 84);
+    page.viewportWidth = 680;
+    assert.equal(page.primaryTitleHeight(), 56);
+    page.viewportWidth = 1280;
+    assert.equal(page.titleRightPadding(24), 152);
+    assert.equal(page.titleRightPadding(200), 200);
+    for (const width of [720, 768, 1040, 1280, 1920]) {
+      page.viewportWidth = width;
+      const padding = page.mainTitlePadding();
+      const available = page.mainPaneWidth() - padding - page.titleRightPadding(padding);
+      assert.ok(available - page.workspaceSearchWidth(0) >= 270, 'title, two gaps and page action fit');
+    }
+    page.viewportWidth = 1280;
+    assert.equal(page.splitStudy(), true);
+    page.splitBeforeKeyboard = page.splitStudy();
+    page.spellingEditing = true;
+    page.viewportHeight = 420;
+    assert.equal(page.splitStudy(), true, 'soft keyboard must not remount the spelling field');
+    page.spellingEditing = false;
+    assert.equal(page.splitStudy(), false);
+    const { instance: rail } = loadComponent('components/PrimaryNavigation.ets', 'PrimaryNavigation', {});
+    const tools = ['PracticeLibrary', 'Articles', 'Sentences', 'Mistakes'];
+    for (const tool of tools) {
+      page.workspaceAction(tool);
+      page.workspaceAction(tool);
+      assert.equal(page.workspaceTool, tool);
+      assert.equal(page.pathStack.size(), 0, 'tool switches must keep the workspace visible');
+      rail.selectedTool = page.workspaceTool;
+      assert.equal(rail.isSelected(0, ''), false);
+      assert.deepEqual(tools.filter(name => rail.isSelected(-1, name)), [tool]);
+    }
+    page.switchWorkspaceTab(0);
+    assert.equal(page.workspaceTool, '', 'returning to the current tab closes the tool');
+    page.openPrimaryRoute('Articles');
+    page.openReading(1);
+    assert.equal(page.onBackPress(), false, 'article detail handles back first');
+    page.pathStack.pop();
+    assert.equal(page.workspaceTool, 'Articles');
+    assert.equal(page.onBackPress(), true);
+    assert.equal(page.workspaceTool, '');
+    page.viewportWidth = 719;
+    page.openPrimaryRoute('Mistakes');
+    assert.deepEqual(page.pathStack.getAllPathName(), ['Mistakes']);
+    page.pathStack.pop();
+    page.viewportWidth = 1280;
+    page.workspaceQuery = '  shine  ';
+    page.workspaceAction('Search');
+    await drain();
+    assert.deepEqual(queries, [['', 'all', 'shine']]);
+    assert.equal(page.searchText, 'shine');
+    assert.equal(page.workspaceQuery, '');
+    page.workspaceAction('Search');
+    assert.equal(page.pathStack.size(), 1, 'a hidden shortcut must not push a duplicate route');
+    page.pathStack.pop();
+    await page.openList('我的收藏', '', 'favorites');
+    assert.deepEqual(queries[1], ['', 'favorites', '']);
+  }
+}
+
+async function testThreeEndPrimaryAndWorkspaceTabTransitions() {
+  // ImmersiveDock swaps container immediately on all three ends so bars never shift or ghost.
+  for (const [deviceType, width] of [
+    ['phone', 390],
+    ['phone', 900],
+    ['tablet', 680],
+    ['tablet', 1280],
+    ['2in1', 640],
+    ['2in1', 1440]
+  ]) {
+    const { instance: dock } = loadComponent('components/ImmersiveDock.ets', 'ImmersiveDock', {}, {
+      deviceInfo: { deviceType, apiAvailable: () => true }
+    });
+    dock.availableWidth = width;
+    dock.aboutToAppear();
+    assert.equal(dock.animateTabChange(), false, `${deviceType} ${width}vp uses immediate container swap`);
+    dock.reduceMotion = true;
+    assert.equal(dock.animateTabChange(), false, `${deviceType} ${width}vp reduced motion`);
+    dock.aboutToDisappear();
+  }
+
+  // Phone portrait runs direction-aware horizontal body-only entry via onContentWillChange + onChange.
+  const phoneEvents = [];
+  const { instance: phonePage, stubs: phoneStubs } = loadComponent('pages/Index.ets', 'Index', {}, {
+    deviceInfo: { deviceType: 'phone', apiAvailable: () => true },
+    UIUtils: { flushUIUpdates() {
+      phoneEvents.push(['flush', phonePage.tabEntryOpacity.slice(), phonePage.tabEntryOffsetX.slice(), phonePage.tabEntryOffsetY.slice()]);
+    } }
+  });
+  phonePage.getUIContext = () => ({
+    animateTo(options, change) {
+      phoneEvents.push(['animateToStart', options.duration, options.curve,
+        phonePage.tabEntryOpacity.slice(), phonePage.tabEntryOffsetX.slice(), phonePage.tabEntryOffsetY.slice()]);
+      change();
+      phoneEvents.push(['animateToEnd', phonePage.tabEntryOpacity.slice(),
+        phonePage.tabEntryOffsetX.slice(), phonePage.tabEntryOffsetY.slice()]);
+    }
+  });
+  phonePage.viewportWidth = 390;
+  phonePage.reduceMotion = false;
+
+  phonePage.preparePrimaryTabEntry(0, 2);
+  phonePage.selectTab(2);
+  assert.equal(phoneEvents[0][0], 'flush');
+  assert.equal(phoneEvents[0][1][2], 0);
+  assert.equal(phoneEvents[0][2][2], 20);
+  assert.equal(phoneEvents[0][3][2], 0);
+  assert.equal(phoneEvents[1][0], 'flush');
+  assert.equal(phoneEvents[2][0], 'animateToStart');
+  assert.equal(phoneEvents[2][1], 250);
+  assert.equal(phoneEvents[2][2], phoneStubs.Curve.Friction);
+  assert.equal(phoneEvents[2][3][2], 0);
+  assert.equal(phoneEvents[2][4][2], 20);
+  assert.deepEqual(phoneEvents[3], ['animateToEnd', [1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0]]);
+
+  // Phone backward switch glides from the left (-20vp).
+  phoneEvents.length = 0;
+  phonePage.preparePrimaryTabEntry(2, 0);
+  phonePage.selectTab(0);
+  assert.equal(phoneEvents[0][2][0], -20);
+  assert.equal(phoneEvents[2][1], 250);
+  assert.deepEqual(phonePage.tabEntryOffsetX, [0, 0, 0, 0]);
+  assert.deepEqual(phonePage.tabEntryOpacity, [1, 1, 1, 1]);
+
+  // Phone reduced motion skips flush/animateTo and keeps resting identity.
+  phoneEvents.length = 0;
+  phonePage.reduceMotion = true;
+  phonePage.preparePrimaryTabEntry(0, 1);
+  phonePage.selectTab(1);
+  assert.deepEqual(phoneEvents, []);
+  assert.deepEqual(phonePage.tabEntryOpacity, [1, 1, 1, 1]);
+  assert.deepEqual(phonePage.tabEntryOffsetX, [0, 0, 0, 0]);
+  assert.deepEqual(phonePage.tabEntryOffsetY, [0, 0, 0, 0]);
+
+  // Tablet and 2in1 workspace play sync-flushed vertical body-only entry animations; onWillSelect deduplicates.
+  for (const [deviceType, width, expectedDuration, expectedOffsetY] of [
+    ['tablet', 1280, 240, 12],
+    ['2in1', 1440, 200, 8]
+  ]) {
+    const events = [];
+    const { instance: page, stubs } = loadComponent('pages/Index.ets', 'Index', {}, {
+      deviceInfo: { deviceType, apiAvailable: () => true },
+      UIUtils: { flushUIUpdates() { events.push(['flush', page.tabEntryOpacity.slice(), page.tabEntryOffsetY.slice()]); } }
+    });
+    page.primaryTabsController = {
+      changeIndex(index) {
+        events.push(['changeIndex', index]);
+        page.preparePrimaryTabEntry(page.tab, index); // mimics onContentWillChange firing after switchWorkspaceTab
+        page.selectTab(index);
+      }
+    };
+    page.getUIContext = () => ({
+      animateTo(options, change) {
+        events.push(['animateToStart', options.duration, options.curve, page.tabEntryOpacity.slice(), page.tabEntryOffsetY.slice()]);
+        change();
+        events.push(['animateToEnd', page.tabEntryOpacity.slice(), page.tabEntryOffsetY.slice()]);
+      }
+    });
+    page.viewportWidth = width;
+    page.reduceMotion = false;
+
+    page.switchWorkspaceTab(2);
+    assert.equal(events[0][0], 'flush');
+    assert.equal(events[0][1][2], 0);
+    assert.equal(events[0][2][2], expectedOffsetY);
+    assert.deepEqual(events[1], ['changeIndex', 2]);
+    // Pre-change flush in playPrimaryTabEntry commits lazy TabContent before animateTo.
+    assert.equal(events[2][0], 'flush');
+    assert.equal(events[2][1][2], 0);
+    assert.equal(events[3][0], 'animateToStart');
+    assert.equal(events[3][1], expectedDuration);
+    assert.equal(events[3][2], stubs.Curve.Friction);
+    assert.equal(events[3][3][2], 0);
+    assert.equal(events[3][4][2], expectedOffsetY);
+    assert.deepEqual(events[4], ['animateToEnd', [1, 1, 1, 1], [0, 0, 0, 0]]);
+    assert.deepEqual(page.tabEntryOpacity, [1, 1, 1, 1]);
+    assert.deepEqual(page.tabEntryOffsetX, [0, 0, 0, 0]);
+    assert.deepEqual(page.tabEntryOffsetY, [0, 0, 0, 0]);
+
+    // Direct selectTab (e.g. keyboard shortcut or programmatic change) also prepares, flushes, and animates.
+    events.length = 0;
+    page.selectTab(1);
+    assert.equal(events[0][0], 'flush');
+    assert.equal(events[0][1][1], 0);
+    assert.equal(events[1][0], 'animateToStart');
+    assert.deepEqual(events[2], ['animateToEnd', [1, 1, 1, 1], [0, 0, 0, 0]]);
+
+    // Rapid switches keep all tabs cleanly at rest after each change.
+    for (const next of [2, 3, 0]) {
+      page.switchWorkspaceTab(next);
+      assert.deepEqual(page.tabEntryOpacity, [1, 1, 1, 1]);
+      assert.deepEqual(page.tabEntryOffsetX, [0, 0, 0, 0]);
+      assert.deepEqual(page.tabEntryOffsetY, [0, 0, 0, 0]);
+    }
+
+    // Reduced motion skips flush/animateTo and keeps resting identity.
+    events.length = 0;
+    page.reduceMotion = true;
+    page.switchWorkspaceTab(3);
+    assert.deepEqual(events, [['changeIndex', 3]]);
+    assert.deepEqual(page.tabEntryOpacity, [1, 1, 1, 1]);
+    assert.deepEqual(page.tabEntryOffsetX, [0, 0, 0, 0]);
+    assert.deepEqual(page.tabEntryOffsetY, [0, 0, 0, 0]);
+  }
+}
+
+async function testThreeEndNavigationAndEntryTransitions() {
+  const allRoutes = [
+    'WordDetail', 'Learn', 'Import', 'EditWord', 'Summary',
+    'WordList', 'PracticeLibrary', 'Articles', 'Sentences', 'Mistakes'
+  ];
+  for (const [deviceType, widths] of [
+    ['phone', [390, 840]],
+    ['tablet', [640, 1024]],
+    ['2in1', [640, 1280]]
+  ]) {
+    const { instance: page, stubs } = loadComponent('pages/Index.ets', 'Index', {}, {
+      deviceInfo: { deviceType, apiAvailable: () => true }
+    });
+    for (const width of widths) {
+      page.viewportWidth = width;
+      for (const route of allRoutes) {
+        assert.equal(
+          page.routeTransition(route),
+          stubs.NavigationSystemTransitionType.DEFAULT,
+          `${deviceType} ${width}vp ${route} uses official native DEFAULT transition`
+        );
+      }
+    }
+  }
+
+  const { instance: phonePage, stubs } = loadComponent('pages/Index.ets', 'Index', {}, {
+    deviceInfo: { deviceType: 'phone', apiAvailable: () => true }
+  });
+  phonePage.viewportWidth = 390;
+  phonePage.reduceMotion = false;
+
+  // Welcome transition flips direction for forward vs backward steps.
+  phonePage.setWelcomeStep(2);
+  const forwardEffect = phonePage.welcomeTransition();
+  assert.equal(forwardEffect.kind, 'asymmetric');
+  assert.ok(forwardEffect.appear.second.translate.x > 0);
+  assert.equal(forwardEffect.disappear, stubs.TransitionEffect.IDENTITY);
+  phonePage.setWelcomeStep(1);
+  const backwardEffect = phonePage.welcomeTransition();
+  assert.ok(backwardEffect.appear.second.translate.x < 0);
+
+  // Stage and loading transitions respect reduced motion.
+  assert.equal(phonePage.stageEntryTransition().kind, 'asymmetric');
+  assert.equal(phonePage.loadingExitTransition().kind, 'asymmetric');
+  const animateCalls = [];
+  phonePage.getUIContext = () => ({ animateTo(options, change) { animateCalls.push(options); change(); } });
+  phonePage.answerVisible = false; phonePage.busy = false;
+  phonePage.showAnswer();
+  assert.equal(animateCalls.length, 1);
+  assert.equal(phonePage.answerOpacity, 1);
+
+  phonePage.reduceMotion = true;
+  assert.equal(phonePage.stageEntryTransition(), stubs.TransitionEffect.IDENTITY);
+  assert.equal(phonePage.loadingExitTransition(), stubs.TransitionEffect.IDENTITY);
+  phonePage.answerVisible = false; phonePage.answerOpacity = 0;
+  phonePage.showAnswer();
+  assert.equal(animateCalls.length, 1, 'reduced motion must reveal answer without animateTo');
+  assert.equal(phonePage.answerOpacity, 1);
+}
+
 (async () => {
   const tests = [
+    ['integrated title controls, theme, tablet transitions and native fallback', testWindowTitleIntegration],
+    ['workspace resize, keyboard focus and dictionary query handoff', testWorkspace],
     ['search invalidates old results during debounce', testSearchInvalidatesDuringDebounce],
     ['search suppresses obsolete errors and clears failed results', testSearchIgnoresObsoleteErrors],
     ['spelling round persistence survives a rapid restart', testSpellingSaveRestart],
@@ -563,7 +1044,11 @@ async function testSearchIgnoresObsoleteErrors() {
     ['rapid onboarding steps preserve selections and reveal the next heading', testOnboardingRapidStepsPreserveSelections],
     ['onboarding completion submits once while settings save is pending', testOnboardingCompletionIsSingleFlight],
     ['reminder refresh uses today\'s durable new-word count and the configured goal', testRefreshUsesDailyNewProgressAndConfiguredGoal],
-    ['saved learning survives native reminder synchronization failure', testSavedJudgmentSurvivesReminderSyncFailure]
+    ['saved learning survives native reminder synchronization failure', testSavedJudgmentSurvivesReminderSyncFailure],
+    ['API 26.0.1 navigation preload deduplicates routes and defers hidden page queries', testNavigationPreloadAndVisibility],
+    ['API 26.0.1 ImmersiveDock uses native adaptable sidebar and avoids duplicate workspace navigation', testImmersiveDockAdaptiveSidebar],
+    ['three-end primary native Tabs and sync-flushed workspace body-only entry animations', testThreeEndPrimaryAndWorkspaceTabTransitions],
+    ['three-end navigation and entry transitions follow HarmonyOS DEFAULT policy and reduced motion', testThreeEndNavigationAndEntryTransitions]
   ];
   let failures = 0;
   for (const [name, test] of tests) {

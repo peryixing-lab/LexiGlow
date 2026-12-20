@@ -1,4 +1,4 @@
-import { relationalStore } from '@kit.ArkData';
+import { DatabaseRows } from '../repository/DatabaseRows';
 import { DatabaseManager, DatabaseTransaction } from '../repository/DatabaseManager';
 import { PendingWordDraft } from '../model/PendingWordModels';
 import { DataExport } from '../model/AppModels';
@@ -13,7 +13,7 @@ export class PendingWordService {
     if (!this.database) { throw new Error('待补充词尚未载入'); }
     return this.database;
   }
-  private static read(rows: relationalStore.ResultSet): PendingWordDraft[] {
+  private static read(rows: DatabaseRows): PendingWordDraft[] {
     const result: PendingWordDraft[] = [];
     try { while (rows.goToNextRow()) {
       const draft = new PendingWordDraft(); draft.id = rows.getString(0); draft.spelling = rows.getString(1);
@@ -24,8 +24,8 @@ export class PendingWordService {
     return result;
   }
   list(): Promise<PendingWordDraft[]> {
-    return this.db().getStore().querySql('SELECT * FROM pending_word ORDER BY created_at DESC,id DESC LIMIT 500')
-      .then((rows: relationalStore.ResultSet): PendingWordDraft[] => PendingWordService.read(rows));
+    return DatabaseRows.query(this.db().getStore(), 'SELECT * FROM pending_word ORDER BY created_at DESC,id DESC LIMIT 500')
+      .then((rows: DatabaseRows): PendingWordDraft[] => PendingWordService.read(rows));
   }
   async save(input: PendingWordDraft): Promise<void> {
     const draft = JSON.parse(JSON.stringify(input)) as PendingWordDraft;

@@ -1,4 +1,4 @@
-import { relationalStore } from '@kit.ArkData';
+import { DatabaseRows } from './DatabaseRows';
 import { PracticeAttempt, SentenceMemory, ReadingProgress, SentenceRecallAttempt } from '../model/ExperienceModels';
 import { Article } from '../model/ArticleModels';
 import { DataExport } from '../model/AppModels';
@@ -21,13 +21,13 @@ export class ExperienceRepository {
   }
 
   async attempts(wordId: number = 0): Promise<PracticeAttempt[]> {
-    const rows = await this.database.getStore().querySql(wordId > 0 ?
+    const rows = await DatabaseRows.query(this.database.getStore(), wordId > 0 ?
       'SELECT * FROM practice_attempt WHERE word_id=? ORDER BY recorded_at DESC,id DESC LIMIT 100' :
       'SELECT * FROM practice_attempt ORDER BY recorded_at DESC,id DESC LIMIT 1000', wordId > 0 ? [wordId] : []);
     return ExperienceRepository.readAttempts(rows);
   }
 
-  private static readAttempts(rows: relationalStore.ResultSet): PracticeAttempt[] {
+  private static readAttempts(rows: DatabaseRows): PracticeAttempt[] {
     const result: PracticeAttempt[] = [];
     try { while (rows.goToNextRow()) {
       const item = new PracticeAttempt(); item.id = rows.getString(0); item.wordId = rows.getLong(1);
@@ -38,13 +38,13 @@ export class ExperienceRepository {
   }
 
   async sentences(wordId: number = 0): Promise<SentenceMemory[]> {
-    const rows = await this.database.getStore().querySql(wordId > 0 ?
+    const rows = await DatabaseRows.query(this.database.getStore(), wordId > 0 ?
       'SELECT * FROM sentence_memory WHERE word_id=? ORDER BY created_at DESC LIMIT 100' :
       'SELECT * FROM sentence_memory ORDER BY created_at DESC LIMIT 5000', wordId > 0 ? [wordId] : []);
     return ExperienceRepository.readSentences(rows);
   }
 
-  private static readSentences(rows: relationalStore.ResultSet): SentenceMemory[] {
+  private static readSentences(rows: DatabaseRows): SentenceMemory[] {
     const result: SentenceMemory[] = [];
     try { while (rows.goToNextRow()) {
       const item = new SentenceMemory(); item.id = rows.getString(0); item.wordId = rows.getLong(1);
@@ -97,13 +97,13 @@ export class ExperienceRepository {
   }
 
   async recallAttempts(sentenceId: string = ''): Promise<SentenceRecallAttempt[]> {
-    const rows = await this.database.getStore().querySql(sentenceId ?
+    const rows = await DatabaseRows.query(this.database.getStore(), sentenceId ?
       'SELECT * FROM sentence_recall_attempt WHERE sentence_id=? ORDER BY recorded_at DESC,id DESC LIMIT 100' :
       'SELECT * FROM sentence_recall_attempt ORDER BY recorded_at DESC,id DESC LIMIT 300000', sentenceId ? [sentenceId] : []);
     return ExperienceRepository.readRecallAttempts(rows);
   }
 
-  private static readRecallAttempts(rows: relationalStore.ResultSet): SentenceRecallAttempt[] {
+  private static readRecallAttempts(rows: DatabaseRows): SentenceRecallAttempt[] {
     const result: SentenceRecallAttempt[] = [];
     try { while (rows.goToNextRow()) {
       const item = new SentenceRecallAttempt(); item.id = rows.getString(0); item.sentenceId = rows.getString(1);
@@ -130,7 +130,7 @@ export class ExperienceRepository {
   }
 
   async reading(articleId: number): Promise<ReadingProgress> {
-    const rows = await this.database.getStore().querySql('SELECT * FROM reading_progress WHERE article_id=?', [articleId]);
+    const rows = await DatabaseRows.query(this.database.getStore(), 'SELECT * FROM reading_progress WHERE article_id=?', [articleId]);
     const progress = new ReadingProgress(); progress.articleId = articleId;
     try { if (rows.goToFirstRow()) {
       progress.paragraphIndex = rows.getLong(1); progress.completed = rows.getLong(2) === 1;

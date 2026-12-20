@@ -33,7 +33,6 @@ export struct MeaningChallengePage {
   @Local complete: boolean = false;
   @Local pronunciationMessage: string = '';
   private readonly challenge: ChallengeService = new ChallengeService();
-  private readonly inputController: TextInputController = new TextInputController();
   private active: boolean = false;
   private requestVersion: number = 0;
   private foreground: boolean = true;
@@ -61,7 +60,6 @@ export struct MeaningChallengePage {
     this.pronunciation.cancel();
     this.context().eventHub.off('appVisibility', this.visibilityListener);
     this.loading = false;
-    this.inputController.stopEditing();
     AudioService.getInstance().stop();
   }
 
@@ -105,7 +103,7 @@ export struct MeaningChallengePage {
       this.answered = true;
       this.correctCount = this.challenge.getCorrectCount();
       this.error = '';
-      this.inputController.stopEditing();
+      this.getUIContext().getFocusController().clearFocus();
       this.saveEvidence();
     } catch (error) {
       this.error = (error as Error).message || '请输入一个中文意思。';
@@ -181,7 +179,7 @@ export struct MeaningChallengePage {
     Column({ space: this.contentSpacing() }) {
       Text('写出它的任意一个中文意思').fontSize(17).fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary')).width('100%')
-      TextInput({ text: this.answer, placeholder: '例如：放弃', controller: this.inputController })
+      TextInput({ text: this.answer, placeholder: '例如：放弃' })
         .fontSize(18).height(58).maxLength(120).borderRadius(18).width('100%')
         .backgroundColor($r('app.color.surface')).fontColor($r('app.color.text_primary'))
         .accessibilityText('中文释义答案').enabled(!this.answered).enterKeyType(EnterKeyType.Done)

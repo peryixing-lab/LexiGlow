@@ -1,6 +1,6 @@
 # LexiGlow 原生沉浸光感
 
-本方案依据用户指定的华为[沉浸光感示例](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-immersive-light-sample)，使用标准 ArkUI `Tabs`、`Navigation`、`NavDestination` 和 `@kit.ArkUI` 的 `uiMaterial`。当前工程运行依赖 HarmonyOS API 26；接口核对本机 DevEco Studio API 26 Release（`26.0.0.105`）的 `tabs.d.ts`、`navigation.d.ts`、`nav_destination.d.ts`、`common.d.ts` 和 `@ohos.arkui.uiMaterial.d.ts`。
+本方案依据用户指定的华为[沉浸光感示例](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-immersive-light-sample)，使用标准 ArkUI `Tabs`、`Navigation`、`NavDestination` 和 `@kit.ArkUI` 的 `uiMaterial`。当前工程运行依赖 HarmonyOS API 26；接口核对本机 DevEco Studio API 26.0.1 Release（`26.0.1.130`）的 `tabs.d.ts`、`navigation.d.ts`、`nav_destination.d.ts`、`common.d.ts` 和 `@ohos.arkui.uiMaterial.d.ts`。
 
 ## 系统材质与能力
 
@@ -18,7 +18,9 @@
 
 `ImmersiveDock.ets` 作为完整页面承载四个 `TabContent`，使用 `TabsController` 和标准 `BottomTabBarStyle`。`selectedIndex`、`onSelect` 与四个 `@BuilderParam` 保持接入契约；SVG 图标和选中/未选中文字颜色引用应用主题资源。
 
-平板与 2in1 窗口宽度达到 840vp 时隐藏底栏及侧栏，改用 `PrimaryTitleBar` 中的 `PrimaryNavigation`：Logo、LexiGlow 和四个无边框一级导航按钮排列在顶部，当前页使用主题高亮。顶部栏由 Tabs 外层共享的原生 Navigation 管理，高度 56vp，沿用 `BarStyle.STACK` 与 `ScrollEffectType.GRADUAL_BLUR`。宽模式各 Tab 直接提供 Scroll，让滚动驱动共享标题栏的原生沉浸光感；`contentStartOffset(56)` 与安全区延伸链保持，切页动画只作用于正文。顶部按钮与底部 Dock 共用同一个 `TabsController`，选中状态由原生 `onChange` 更新，右侧操作动态读取当前页。正文和标题按整个窗口宽度居中；窄窗口恢复各页原 Navigation 标题及底栏材质、间距和手机/平板小窗的既有偏移。
+平板与 2in1 按应用窗口的实际宽度布局。窗口达到 720vp 时，左侧显示 80vp 的紧凑导航，达到 1040vp 后展开为 192vp，达到 1280vp 后为 212vp。侧栏与窄窗口的悬浮底栏共用同一个 TabsController，选中状态由原生 onChange 更新。侧栏显示时关闭原生 Tabs 侧栏并将底栏高度设为零。低于 720vp 恢复原有 56vp 标题及底栏。各页 Navigation 使用 BarStyle.STACK 与 ScrollEffectType.GRADUAL_BLUR，宽窗口标题栏和正文顶部偏移默认均为 76vp，标题与正文按扣除侧栏的可用宽度居中。二级页面独占窗口。
+
+2in1 和平板自由窗口在 loadContent 完成后，通过 setWindowDecorVisible(false) 将原生三键与拖动区域并入应用顶栏。三键显示时，宽窗口一级标题、侧栏品牌区和滚动起始偏移同步为 84vp。侧栏隐藏后，系统拖动区恢复为 64vp。平板侧栏将背景和右分隔线延伸到上下系统区域，交互内容留在安全区内。根据 getTitleButtonRect() 及 windowTitleButtonRectChange 提供的宽度和右边距避让原生三键，两者均为 vp。主题切换时使用 onConfigurationUpdate 提供的颜色模式更新三键。窗口不支持融合或设置失败时保留系统装饰，退出时解除监听并还原原始配置。
 
 核心配置：
 
@@ -40,13 +42,13 @@ Tabs({ barPosition: BarPosition.End, index: this.boundedIndex(), controller: thi
 
 浮栏高 56 vp，底部间距 8 vp。透明色与零高度关闭浮栏下方的渐变颜色遮罩，不关闭栏本体材质。`scrollable(false)` 禁止横向手势切换页签，避免正文滚动和学习交互产生冲突；点击四个原生页签仍正常切换。
 
-四个主页面切换使用原生 `Tabs.animationCurve(curves.springMotion(0.30, 0.82))`，产生轻微落位回弹；`CONTENT_FIRST_WITH_JUMP` 让跨页点击直接切向目标，避免经过中间页面。`animationDuration(260)` 开启切换动效，弹簧实际时长由物理参数决定。只保留 `index` 状态绑定，移除重复的 `TabsController.changeIndex` 路径。同步读取系统减弱动画设置，并使用同一具名监听注册、注销；减弱动画开启时采用 `NO_ANIMATION`、零时长。子页面继续使用系统 `Navigation` 入栈、返回过渡。
+三端共享 `PageTransitions.ets` 动效策略并统一采用无叠影的正文入场方案：`Tabs` 容器在三端均使用 `NO_ANIMATION` 与 `animationDuration(0)` 瞬切，保证顶部标题栏与底部悬浮 `ImmersiveMaterial` Dock 稳固不动；切页时通过 `onContentWillChange` 预设起始态、`UIUtils.flushUIUpdates()` 同步刷新，再由 `onChange` 驱动正文内容区以 `Curve.Friction` 入场——手机与窄窗口底栏为方向感知轻横移淡入（`250ms / ±20vp`），平板及侧栏模式为轻落位淡入（`240ms / 12vp`），2in1 宽窗口为克制轻落位淡入（`200ms / 8vp`）。三端所有二级页面统一使用原生 `NavigationSystemTransitionType.DEFAULT`（与平板学习工具页一致，保留标题栏与正文协同过渡及原生侧滑返回）。所有转场及侧栏高亮切换均实时遵循系统减弱动画设置。
 
 SDK 参数为 `TabsOptions` 的 `barPosition/index/controller`，以及 `TabsAttribute.barFloatingStyle(style: Optional<FloatingTabBarStyle>)`。`FloatingTabBarStyle.systemMaterial` 类型是 `uiMaterial.ImmersiveMaterial`，`maskColor` 和 `maskHeight` 是同一配置对象的直接字段。
 
 ### 多设备适配后的手机回归修复（2026-10-08）
 
-手机分支使用 `LayoutPolicy.matchParent` 与 `ignoreLayoutSafeArea` 配对；百分比高度只移动布局位置，无法按安全区扩展尺寸，会让顶部模糊和浮栏锚点偏移。平板、2in1 保留已有 `Row` 高度计算，宽窗口导航改为顶部排列。不要为底部浮栏设置普通 `.barWidth('100%')`：它优先于 `barFloatingStyle` 的宽度规则，会把原生胶囊拉到屏幕两边。底栏继续使用系统默认宽度、56vp 高度和既有 `ImmersiveMaterial`；普通窗口底部间距为 8vp，手机与平板小窗保留已经确认的间距和偏移。
+手机分支使用 `LayoutPolicy.matchParent` 与 `ignoreLayoutSafeArea` 配对；百分比高度只移动布局位置，无法按安全区扩展尺寸，会让顶部模糊和浮栏锚点偏移。平板、2in1 保留已有 `Row` 高度计算，宽窗口导航位于内容左侧。不要为底部浮栏设置普通 `.barWidth('100%')`：它优先于 `barFloatingStyle` 的宽度规则，会把原生胶囊拉到屏幕两边。底栏继续使用系统默认宽度、56vp 高度和既有 `ImmersiveMaterial`；普通窗口底部间距为 8vp，手机与平板小窗保留已经确认的间距和偏移。
 
 API 26 手机模拟器（1320×2848）修复前浮栏范围为 `[0,2313][1320,2502]`，修复后为 `[106,2538][1214,2727]`，恢复 328vp 胶囊宽度和手势区上方的 8vp 间距；顶部渐进模糊及浅色、深色下的浮栏材质均已截图验证。截图：[浅色滚动](screenshots/phone-dock-fixed-light.png)、[深色滚动](screenshots/phone-dock-fixed-dark.png)。依据：[Tabs 沉浸式 FAQ](https://developer.huawei.com/consumer/cn/doc/doccenter-dev-faq/faqs-arkui-1584)、[悬浮栏宽度规则](https://developer.huawei.com/consumer/cn/doc/doccenter-references/api/ts-container-tabs#floatingtabbarwidth)。
 
@@ -70,11 +72,11 @@ API 26 手机模拟器（1320×2848）修复前浮栏范围为 `[0,2313][1320,25
 
 滚动正文使用 `contentStartOffset` 为标题栏预留起始位置，数值与对应栏高和既有安全区布局一致。起始偏移用于内容排布，不能替代状态栏或挖孔避让；顶部沉浸只扩展绘制区域到状态栏下方，标题文字、正文首行仍布局在安全区内，不与挖孔重叠。
 
-四个主页面各自使用原生 `Navigation` 标题栏。正文大标题滚出顶部后，栏内 `LexiGlow` 收束为当前页面名称；标题栏保持 56 vp，右侧 40 vp 圆形操作按钮使用 `ULTRA_THIN` 系统材质、交互变形和主题光效。导入、词条详情、编辑等子页面使用 `NavDestination` 标题栏；学习和结算继续采用原有操作栏。返回标题限制为一行，长词书名称自动省略。
+四个主页面各自使用原生 `Navigation` 标题栏。在手机和窄窗口中，正文大标题滚出顶部后，栏内 `LexiGlow` 收束为当前页面名称；标题栏保持 56 vp，右侧 40 vp 圆形操作按钮使用 `ULTRA_THIN` 系统材质、交互变形和主题光效。导入、词条详情、编辑等子页面使用 `NavDestination` 标题栏；学习和结算继续采用原有操作栏。返回标题限制为一行，长词书名称自动省略。
 
 首页搜索与各页返回使用系统 `SymbolGlyph` 图标，圆形按钮显式采用 `TEXTUAL` 样式和零内部 padding，再配置 `ULTRA_THIN` 材质，避免默认强调蓝底和字体字符的字形偏移。返回按钮与标题保留 12 vp 间距。“浏览单词”使用文本按钮并通过 `uiMaterial.Material.empty` 关闭组件材质，保留词书卡片自身背景。
 
-词库浏览页以完整 `List` 承载搜索、导出和词条，控件作为首个 `ListItem` 随内容一起滚动。已学单词页采用相同结构，统计、日期选择、日期快捷项和搜索都位于首个 `ListItem`，单词不再在固定搜索框下方裁切。顶部通过 `contentStartOffset(66)` 避让标题，保留原生渐进模糊；去掉列表的上下 padding，底部改为 `contentEndOffset`。浏览页与已学列表的 `NavDestination` 和列表均扩展系统顶部、底部绘制区，最后一项的滚动留白按导航指示条实际高度加 24 vp 计算，避免留白缩小视口后形成纯色硬截断。
+宽窗口将查词输入框固定在词库浏览页的标题栏右侧，列表从标题下方开始。窄窗口的词库浏览页以完整 `List` 承载搜索、导出和词条，控件作为首个 `ListItem` 随内容一起滚动。已学单词页采用相同结构，统计、日期选择、日期快捷项和搜索都位于首个 `ListItem`，单词不再在固定搜索框下方裁切。顶部通过 `contentStartOffset(66)` 避让标题，保留原生渐进模糊；去掉列表的上下 padding，底部改为 `contentEndOffset`。浏览页与已学列表的 `NavDestination` 和列表均扩展系统顶部、底部绘制区，最后一项的滚动留白按导航指示条实际高度加 24 vp 计算，避免留白缩小视口后形成纯色硬截断。字母索引栏 `AlphabetIndexer` 省略 `popupBackground`，以保留 API 26 原生沉浸光感提示气泡。
 
 深色主题采用中性炭黑背景、`#FFD45C` 主金黄色与 `#665000` 暖黄色卡片。黄色区域的辅助字使用专用 `#D0CBC1`，与卡片对比约 4.79:1；主文字对比约 6.86:1。普通卡片继续使用独立灰色辅助字。
 

@@ -22,7 +22,8 @@ export default class WordSelectionAbility extends SelectionExtensionAbility {
 
   onConnect(want: Want): rpc.RemoteObject {
     this.connected = true;
-    if (!this.listening && canIUse('SystemCapability.SelectionInput.Selection')) {
+    if (this.listening) { return new SelectionConnection(); }
+    if (canIUse('SystemCapability.SelectionInput.Selection')) {
       try {
         selectionManager.on('selectionCompleted', this.selectionCallback);
         this.listening = true;
@@ -37,13 +38,15 @@ export default class WordSelectionAbility extends SelectionExtensionAbility {
     if (this.opening || !this.connected) { return; }
     this.opening = true;
     try {
-      const text = (await selectionManager.getSelectionContent()).trim().slice(0, 4096);
-      if (!this.connected || !/[A-Za-z]/.test(text)) { return; }
-      await this.context.startAbility({
-        bundleName: 'com.lovexjy.lexiglow',
-        abilityName: 'EntryAbility',
-        parameters: { route: 'shared', lexiglowSharedText: text }
-      });
+      if (canIUse('SystemCapability.SelectionInput.Selection')) {
+        const text = (await selectionManager.getSelectionContent()).trim().slice(0, 4096);
+        if (!this.connected || !/[A-Za-z]/.test(text)) { return; }
+        await this.context.startAbility({
+          bundleName: 'com.lovexjy.lexiglow',
+          abilityName: 'EntryAbility',
+          parameters: { route: 'shared', lexiglowSharedText: text }
+        });
+      }
     } catch (_) {
       hilog.warn(0x0000, 'Ciying', 'Could not open word selection preview');
     } finally {
@@ -54,8 +57,12 @@ export default class WordSelectionAbility extends SelectionExtensionAbility {
   onDisconnect(): void {
     this.connected = false;
     if (this.listening) {
-      selectionManager.off('selectionCompleted', this.selectionCallback);
-      this.listening = false;
+      try {
+        if (canIUse('SystemCapability.SelectionInput.Selection')) {
+          selectionManager.off('selectionCompleted', this.selectionCallback);
+        }
+        this.listening = false;
+      } catch (_) { hilog.warn(0x0000, 'Ciying', 'Could not remove word selection listener'); }
     }
   }
 }
