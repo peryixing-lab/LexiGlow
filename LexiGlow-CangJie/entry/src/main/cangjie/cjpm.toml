@@ -1,0 +1,7 @@
+[package]
+  override-compile-option = "${OVERRIDE_COMPILE_OPTION}"
+  cjc-version = "1.2.1"
+  name = "lexicore"
+  description = "LexiGlow 离线学习引擎"
+  version = "0.1.0"
+  output-type = "dynamic"

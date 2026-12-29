@@ -1,0 +1,8 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/PrivacyConsent",
+    "pages/SharedWordPage",
+    "widget/pages/LockScreenWordCard"
+  ]
+}
