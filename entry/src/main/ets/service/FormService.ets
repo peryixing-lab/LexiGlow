@@ -20,6 +20,8 @@ export class DailyFormData {
 export class FormService {
   private static readonly NAME: string = 'lexiglow_forms';
 
+  private static pendingUpdate: Promise<void> = Promise.resolve();
+
   /** @throws { BusinessError } The caller can fall back to a default card or retry the update. */
   private static store(context: common.Context): preferences.Preferences {
     // A widget provider can run in a separate process. Reload its tiny shared snapshot.
@@ -87,13 +89,20 @@ export class FormService {
     data.estimatedMinutes = snapshot.plan.estimatedMinutes;
     data.streak = snapshot.stats.streak;
     data.date = snapshot.plan.date;
+    // Each update reloads the shared store. Finish the previous flush before evicting it.
+    const update: Promise<void> = FormService.pendingUpdate.then(() => FormService.publish(data, context));
+    FormService.pendingUpdate = update.catch(() => {});
+    await update;
+  }
+
+  private static async publish(data: DailyFormData, context: common.Context): Promise<void> {
     let ids: string[] = [];
     let store: preferences.Preferences | undefined = undefined;
     try {
       store = FormService.store(context);
       ids = FormService.ids(store);
       store.putSync('snapshot', JSON.stringify(data));
-      store.flushSync();
+      await store.flush();
     } catch (error) {
       console.warn('词萤本地卡片快照更新失败，继续刷新已发布的卡片');
     }
@@ -107,7 +116,7 @@ export class FormService {
       });
       if (store) {
         store.putSync('formIds', JSON.stringify(ids));
-        store.flushSync();
+        await store.flush();
       }
     } catch (_error) { console.warn('词萤未能同步系统卡片列表'); }
     const binding = formBindingData.createFormBindingData(data);
