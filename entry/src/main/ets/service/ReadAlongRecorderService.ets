@@ -137,15 +137,16 @@ export class ReadAlongRecorderService {
       await this.releaseCapturer();
       if (save && !this.disposed && this.path && this.byteLength >= RECORDING_SAMPLE_RATE / 5) {
         const buffer = recordingWav(this.chunks, this.byteLength);
-        const file = fileIo.openSync(this.path, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+        const file: fileIo.File = await fileIo.open(this.path,
+          fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
         try {
-          let offset = 0;
+          let offset: number = 0;
           while (offset < buffer.byteLength) {
-            const count = fileIo.writeSync(file.fd, buffer.slice(offset));
+            const count: number = await fileIo.write(file.fd, offset === 0 ? buffer : buffer.slice(offset));
             if (count <= 0) { throw new Error('录音写入未完成'); }
             offset += count;
           }
-        } finally { fileIo.closeSync(file); }
+        } finally { await fileIo.close(file); }
       } else { this.deleteRecording(); }
       this.publish(this.path ? 'ready' : 'idle', this.path ? '' : '按住片刻再松开，即可回放跟读');
     } catch (_) {
